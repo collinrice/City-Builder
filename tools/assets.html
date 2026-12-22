@@ -1,0 +1,55 @@
+<!doctype html>
+<meta charset="utf-8" />
+<style>
+  @import '/node_modules/@fontsource-variable/overpass/wght.css';
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  body.splash { background: linear-gradient(#8ccbec, #c9e8f5 70%, #e4f3f6); display: grid; place-items: center; }
+  h1 { font: 900 60px/1 'Overpass Variable'; letter-spacing: -.045em; color: #14212c; margin: 0 0 8vh; }
+  canvas { display: block; }
+</style>
+<script type="module">
+  // Draws the app icon and launch screens. Opened by tools/make-assets.mjs.
+  import * as THREE from 'three';
+  import { model } from '/src/scene/models.ts';
+  import { Kit, box } from '/src/scene/kit.ts';
+  if (location.hash === '#splash') {
+    document.body.className = 'splash';
+    document.body.innerHTML = '<h1>Cornerstone</h1>';
+    await document.fonts.load('900 60px "Overpass Variable"');
+  } else {
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(1024, 1024);
+    renderer.shadowMap.enabled = true;
+    document.body.append(renderer.domElement);
+    const scene = new THREE.Scene();
+    const c = document.createElement('canvas');
+    c.width = 4; c.height = 512;
+    const g = c.getContext('2d');
+    const sky = g.createLinearGradient(0, 0, 0, 512);
+    sky.addColorStop(0, '#2f86e0'); sky.addColorStop(1, '#a6dcf7');
+    g.fillStyle = sky; g.fillRect(0, 0, 4, 512);
+    scene.background = new THREE.CanvasTexture(c);
+    scene.background.colorSpace = THREE.SRGBColorSpace;
+    const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    const glass = new THREE.MeshBasicMaterial({ color: '#ffe9a8' });
+    const put = (look, x, z) => {
+      const m = model(look);
+      const o = new THREE.Mesh(m.body, mat); o.castShadow = o.receiveShadow = true; o.position.set(x, 0, z); scene.add(o);
+      if (m.windows) { const w = new THREE.Mesh(m.windows, glass); w.position.set(x, 0, z); scene.add(w); }
+    };
+    const base = new THREE.Mesh(new Kit(0).add(box(2.06, 0.2, 2.06, 0.03), '#a9adb4', { at: [0, -0.2, 0] }).add(box(2.06, 0.5, 2.06), '#a9764e', { at: [0, -0.68, 0] }).build().body, mat);
+    base.receiveShadow = true; scene.add(base);
+    put('home4-2', -0.5, -0.5); put('home3-0', 0.5, -0.5); put('park', -0.5, 0.5); put('home1-0', 0.5, 0.5);
+    const sun = new THREE.DirectionalLight('#fff4df', 2.8);
+    sun.position.set(4, 16, 11); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.normalBias = 0.02;
+    Object.assign(sun.shadow.camera, { left: -2.5, right: 2.5, top: 2.5, bottom: -2.5 });
+    scene.add(sun, new THREE.HemisphereLight('#dcefff', '#cdbb9a', 1.55));
+    const cam = new THREE.OrthographicCamera(-1.6, 1.6, 1.6, -1.6, 0.1, 40);
+    const p = THREE.MathUtils.degToRad(36);
+    const look = new THREE.Vector3(0, 0.62, 0);
+    cam.position.set(Math.sin(Math.PI / 4) * Math.cos(p), Math.sin(p), Math.cos(Math.PI / 4) * Math.cos(p)).multiplyScalar(12).add(look);
+    cam.lookAt(look);
+    renderer.render(scene, cam);
+  }
+  document.title = 'done';
+</script>
