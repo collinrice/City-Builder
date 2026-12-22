@@ -161,7 +161,12 @@ button:focus-visible { outline: 3px solid var(--mine); outline-offset: 2px; }
 /* --- Title ------------------------------------------------------------------------ */
 .start { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: space-between; pointer-events: none; }
 .start > * { pointer-events: auto; }
-.title { padding: calc(var(--top) + 14px) 18px 0; color: var(--ink); }
+.title {
+  --fade: 64px;
+  padding: calc(var(--top) + 14px) 18px var(--fade); color: #fff;
+  /* Solid behind the words, then clear, so they never sit on the busy city */
+  background: linear-gradient(#174a9c, #1d5cba calc(100% - var(--fade)), rgba(29, 92, 186, .55) calc(100% - var(--fade) * .55), rgba(29, 92, 186, 0));
+}
 .title h1 { font-size: clamp(44px, 14vw, 60px); font-weight: 900; letter-spacing: -.045em; line-height: .95; }
 .title p { font-weight: 650; font-size: 17px; margin-top: 4px; }
 .setup { margin-top: auto; flex: 0 1 auto; max-height: 61dvh; overflow-y: auto; background: var(--paper); border-radius: 18px 18px 0 0; padding: 14px 16px 10px; display: grid; gap: 8px; align-content: start; box-shadow: 0 -8px 24px rgba(20, 33, 44, .16); }
@@ -216,6 +221,7 @@ legend { font-size: 14px; font-weight: 750; padding: 0 0 4px; }
 }
 @media (max-height: 700px) {
   .card .picture { width: 46px; height: 46px; }
+  .title { --fade: 44px; }
   .title h1 { font-size: 42px; }
   .title p { display: none; }
 }
