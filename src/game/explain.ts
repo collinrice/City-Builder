@@ -1,6 +1,6 @@
 /** Puts previews, tiles, towns and targets into plain words. `+[...]` marks good numbers and `-[...]` bad ones. */
-import { HAPPY, HOMES, IDEA, INFO, WIDE, needFor, type Goal, type Idea, type Kind, type Perk } from './content';
-import { RUIN_COINS, act, city, earns, happiness, landOf, levelFor, residentsAt, residentsOf, suits, type Preview, type Reason, type State, type Target, type Tile } from './rules';
+import { HAPPY, HOMES, IDEA, INFO, SMALL_COINS, isMilestone, needFor, ruleOf, type Goal, type Idea, type Kind, type Perk } from './content';
+import { RUIN_COINS, act, city, earns, happiness, landOf, levelFor, openSides, residentsAt, residentsOf, suits, type Preview, type Reason, type State, type Target, type Tile } from './rules';
 
 const coins = (n: number) => `${n > 0 ? '+' : '-'}[${Math.abs(n)} ${Math.abs(n) === 1 ? 'coin' : 'coins'}]`;
 const a = (word: string) => `${/^[aeiou]/i.test(word) ? 'an' : 'a'} ${word.toLowerCase()}`;
@@ -90,7 +90,7 @@ export function describe(s: State, i: number): About {
     return { title: HOMES[t.level - 1].name, text: outlook(happy, s.ideas), reasons, residents: residentsAt(t), happy };
   }
   const income = earns(s, i, reasons);
-  return { title: INFO[t.kind].name, text: INFO[t.kind].rule, reasons, earns: income };
+  return { title: INFO[t.kind].name, text: ruleOf(t.kind, s.ideas), reasons, earns: income };
 }
 
 export function describeTown(s: State, n: number): About {
@@ -108,7 +108,7 @@ export function describeTown(s: State, n: number): About {
   const next = needFor(t.level + 1);
   return {
     title: t.name, earns: income, residents: now, reasons,
-    text: `${t.linked ? '' : `Not connected yet. With a road to your capital it pays ${coins(earns({ ...s, towns: s.towns.map((o, k) => (k === n ? { ...o, linked: true } : o)) }, t.at))} a turn. `}${t.level + 1 === WIDE ? 'At the next level its land grows from 8 to 20 tiles, and you pick a reward.' : 'At the next level it pays 1 more coin a turn, and you pick a reward.'}`,
+    text: `${t.linked ? '' : `Not connected yet. With a road to your capital it pays ${coins(earns({ ...s, towns: s.towns.map((o, k) => (k === n ? { ...o, linked: true } : o)) }, t.at))} a turn. `}${t.room ? 'It can claim more land: tap one of the arrows around it. ' : ''}Each level pays 1 more coin a turn. Level ${t.level + 1} also brings ${isMilestone(t.level + 1) ? 'a reward of your choice' : openSides(s, n).length > t.room ? 'a row of land' : `${SMALL_COINS} coins`}.`,
     bar: { now: now - needFor(t.level), of: next - needFor(t.level), text: `${now} of ${next} residents for level ${t.level + 1}` },
   };
 }

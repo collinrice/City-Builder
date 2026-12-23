@@ -1,5 +1,5 @@
 /** The game itself: no rendering, no storage. People and the test player play by exactly these rules. */
-import { GOALS, HAPPY, HOMES, IDEA, IDEAS, INFO, KINDS, WIDE, needFor, perksFor, rise, type Goal, type Idea, type Kind, type Level, type MapType, type Mayor, type Perk } from './content';
+import { GOALS, HAPPY, HOMES, IDEA, IDEAS, IDEA_COST, INFO, KINDS, SMALL_COINS, isMilestone, needFor, perksFor, type Goal, type Idea, type Kind, type Level, type MapType, type Mayor, type Perk } from './content';
 import { seeded } from './random';
 
 export type Ground = 'grass' | 'sand' | 'water' | 'mountain';
@@ -23,6 +23,8 @@ export interface Town {
   /** Connected to the capital by road, so it pays. */
   linked: boolean;
   level: number;
+  /** Rows of land it may still claim. */
+  room: number;
   perks: Perk[];
 }
 
@@ -61,10 +63,11 @@ export interface State {
   done: boolean;
 }
 
-export const RUIN_COINS = 8;
-export const FILL_COST = 6;
-export const CLEAR_COST = 3;
-export const CAPITAL_COINS = 3;
+export const RUIN_COINS = 15;
+export const FILL_COST = 10;
+export const CLEAR_COST = 5;
+export const SCOUT_COST = 24;
+export const CAPITAL_COINS = 4;
 /** Coins for a piece of road, one tile long. Bridges and mountain roads cost BRIDGE times as much. */
 export const ROAD_COST = 2;
 export const BRIDGE = 2;
@@ -120,8 +123,10 @@ export function happiness(s: State, i: number, why?: Reason[]): number {
       case 'park': add('Parks', 2); break;
       case 'shop': add('Shops', 1); break;
       case 'market': add('Markets', 1); break;
-      case 'mine': add('Mines', -1); break;
-      case 'factory': add('Factories', -2); break;
+      case 'mine': if (!s.ideas.includes('clean')) add('Mines', -1); break;
+      case 'factory': if (!s.ideas.includes('clean')) add('Factories', -2); break;
+      case 'farm': if (s.ideas.includes('freshfood')) add('Farms', 1); break;
+      case 'harbor': if (s.ideas.includes('boardwalks')) add('Harbors', 2); break;
     }
   }
   if (water) add('Near water', 1);
@@ -159,12 +164,19 @@ export function earns(s: State, i: number, why?: Reason[]): number {
       add('Town reward', t.perks.reduce((n, p) => n + (p.income ?? 0), 0));
       break;
     }
-    case 'shop': add('Homes around it', near((t) => t.kind === 'home')); break;
+    case 'shop': {
+      const people = Math.floor(around(s.size, i).reduce((n, j) => n + residentsAt(s.tiles[j]), 0) / 3);
+      add('Residents around it', people);
+      // Other Shops can only take what there is
+      add('Other Shops around it', -Math.min(people, 2 * near((t) => t.kind === 'shop')));
+      break;
+    }
+    case 'park': if (s.ideas.includes('fairs')) add('Shops and Theaters around it', 3 * near((t) => t.kind === 'shop' || t.kind === 'theater')); break;
     case 'farm': add('Crops', 1); break;
-    case 'market': add('Farms and Harbors around it', 2 * near((t) => t.kind === 'farm' || t.kind === 'harbor')); break;
+    case 'market': add('Farms and Harbors around it', 4 * near((t) => t.kind === 'farm' || t.kind === 'harbor')); break;
     case 'lumber': add('Lumber', 1); add('Forests around it', near((t) => t.feature === 'forest') >> 1); break;
     case 'mine': add('Ore', 2); break;
-    case 'factory': add('Mines and Lumber Camps around it', 3 * near((t) => t.kind === 'mine' || t.kind === 'lumber')); break;
+    case 'factory': add('Mines and Lumber Camps around it', 5 * near((t) => t.kind === 'mine' || t.kind === 'lumber')); break;
     case 'harbor': add('Trade', 1); add('Fish around it', near((t) => t.feature === 'fish')); break;
   }
   return total;
@@ -223,11 +235,11 @@ const EASE: Record<Level, number> = { easy: 0.8, normal: 1, hard: 1.2 };
 export function ask(level: Level, goal: Goal, step: number) {
   const k = EASE[level];
   switch (goal) {
-    case 'residents': return Math.round(8 * k * 1.55 ** step);
-    case 'income': return Math.round(12 * k * 1.5 ** step);
-    case 'happy': return Math.max(1, Math.round(2 * k * 1.42 ** step));
-    case 'level': return Math.round(2 + step * 0.65 * k);
-    case 'linked': return Math.round(2 + step * 0.9 * k);
+    case 'residents': return Math.round(8 * k * 1.78 ** step);
+    case 'income': return Math.round(10 * k * 1.63 ** step);
+    case 'happy': return Math.max(1, Math.round(1.6 * k * 1.66 ** step));
+    case 'level': return Math.round(2.4 + 1.2 * k * step);
+    case 'linked': return Math.round(2 + step * 1.05 * k);
   }
 }
 
@@ -250,25 +262,21 @@ export function offers(s: State): Target[] {
     const [goal] = kinds.splice(k, 1);
     const t: Target = { goal, amount: amount(goal, n), ...terms };
     const idea = s.ideas.length + s.gifts < IDEAS.length;
-    if (n === 1) t.coins = 10 + step * 6;
+    if (n === 1) t.coins = 20 + step * 12;
     else if (n === 2) {
       if (idea && random() < 0.65) t.idea = true;
       else if (random() < 0.5 && s.scouts.length < 3) t.scout = true;
-      else t.coins = 25 + step * 12;
+      else t.coins = 50 + step * 25;
     }
     return t;
   });
 }
 
-export const firstTarget = (level: Level): Target => ({ goal: 'residents', amount: ask(level, 'residents', 0), stars: 1, turns: 3, coins: 10 });
+export const firstTarget = (level: Level): Target => ({ goal: 'residents', amount: ask(level, 'residents', 0), stars: 1, turns: 3, coins: 20 });
 
 // --- What can be done ---------------------------------------------------------
 
-const count = (s: State, kind: Kind) => s.tiles.reduce((n, t, i) => n + (t.kind === kind && mine(s, i) ? 1 : 0), 0);
-
-export const costOf = (s: State, kind: Kind) => INFO[kind].cost + rise(kind) * count(s, kind);
-
-export const ideaCost = (s: State, idea: Idea) => (s.gifts > 0 ? 0 : [0, 8, 16, 28][IDEA[idea].tier] + 4 * Math.max(0, s.ideas.length - 1));
+export const ideaCost = (s: State, idea: Idea) => (s.gifts > 0 ? 0 : IDEA_COST[IDEA[idea].tier]);
 
 export const unlocked = (s: State, kind: Kind) => kind !== 'hall' && (!INFO[kind].idea || s.ideas.includes(INFO[kind].idea!));
 
@@ -297,7 +305,24 @@ export const canFill = (s: State, i: number) => {
 
 export const canClear = (s: State, i: number) => mine(s, i) && !!s.tiles[i].kind && s.tiles[i].kind !== 'hall';
 
-export const scoutCost = (s: State) => 12 + 10 * (s.scouts.length - 1);
+// --- Land ---------------------------------------------------------------------------
+
+/** Sides of a town: up, right, down and left on the map grid. */
+export type Side = 0 | 1 | 2 | 3;
+export const SIDES: readonly Side[] = [0, 1, 2, 3];
+
+/** The three tiles a town would claim on this side. Fewer at the edge of the map. */
+export function rowOf(size: number, at: number, side: Side): number[] {
+  const x = at % size;
+  const y = (at / size) | 0;
+  return [-1, 0, 1].flatMap((k) => {
+    const [a, b] = [[x + k, y - 2], [x + 2, y + k], [x + k, y + 2], [x - 2, y + k]][side];
+    return a >= 0 && b >= 0 && a < size && b < size ? [b * size + a] : [];
+  });
+}
+/** What is still free there. */
+export const freeRow = (s: State, town: number, side: Side) => rowOf(s.size, s.towns[town].at, side).filter((j) => s.tiles[j].town < 0);
+export const openSides = (s: State, town: number) => SIDES.filter((side) => freeRow(s, town, side).length);
 
 // --- Roads ----------------------------------------------------------------------------
 // Roads run along the lines between tiles, from corner to corner, so they never take up a tile.
@@ -467,6 +492,7 @@ export type Action =
   | { do: 'place'; at: number; kind: Kind }
   | { do: 'road'; pieces: number[] }
   | { do: 'hire'; at: number }
+  | { do: 'grow'; town: number; side: Side }
   | { do: 'walk'; scout: number; to: number }
   | { do: 'learn'; idea: Idea }
   | { do: 'fill'; at: number }
@@ -486,10 +512,14 @@ export interface Outcome {
   homes: { at: number; residents: number }[];
   /** Towns that reached a new level. */
   grown: number[];
+  /** Land that a town claimed. */
+  land: number[];
+  /** Coins that towns got for a small level. */
+  gifts: { town: number; coins: number }[];
   /** The goal that was met. */
   met: Target | null;
 }
-const nothing = (): Outcome => ({ revealed: [], ruins: [], walked: [], opened: [], linked: [], homes: [], grown: [], met: null });
+const nothing = (): Outcome => ({ revealed: [], ruins: [], walked: [], opened: [], linked: [], homes: [], grown: [], land: [], gifts: [], met: null });
 
 export function reveal(s: State, from: number[], reach: number): number[] {
   const seen = s.seen.split('');
@@ -503,11 +533,11 @@ export function reveal(s: State, from: number[], reach: number): number[] {
 
 export function priceOf(s: State, a: Action): number {
   switch (a.do) {
-    case 'place': return costOf(s, a.kind);
+    case 'place': return INFO[a.kind].cost;
     case 'learn': return ideaCost(s, a.idea);
     case 'road': return roadPrice(s, a.pieces);
-    case 'hire': return scoutCost(s);
-    case 'walk': return 0;
+    case 'hire': return SCOUT_COST;
+    case 'walk': case 'grow': return 0;
     case 'fill': return FILL_COST;
     case 'clear': return CLEAR_COST;
   }
@@ -520,6 +550,7 @@ export function allowed(s: State, a: Action): boolean {
     case 'learn': return canLearn(s, a.idea);
     case 'road': return true;
     case 'hire': return mine(s, a.at) && s.tiles[a.at].kind === 'hall';
+    case 'grow': return !!s.towns[a.town]?.joined && s.towns[a.town].room > 0 && freeRow(s, a.town, a.side).length > 0;
     case 'walk': return !!s.scouts[a.scout] && a.to >= 0 && a.to < s.tiles.length;
     case 'fill': return canFill(s, a.at);
     case 'clear': return canClear(s, a.at);
@@ -550,6 +581,15 @@ export function act(s: State, a: Action): Outcome | null {
       walk(s, a.scout, out);
       break;
     }
+    case 'grow': {
+      const row = freeRow(s, a.town, a.side);
+      s.towns[a.town].room--;
+      for (const j of row) s.tiles[j].town = a.town;
+      out.land.push(...row);
+      out.ruins.push(...search(s, row));
+      out.revealed.push(...reveal(s, row, 1));
+      break;
+    }
     case 'fill': s.tiles[a.at].ground = flat(s); break;
     case 'clear': Object.assign(s.tiles[a.at], { kind: null, level: 0 }); break;
     case 'place': {
@@ -576,15 +616,18 @@ function settle(s: State, out: Outcome): Outcome {
     const people = residentsOf(s, n);
     while (people >= needFor(t.level + 1)) {
       t.level++;
-      s.picks.push({ town: n, level: t.level });
+      if (isMilestone(t.level)) s.picks.push({ town: n, level: t.level });
+      else t.room++;
       if (!out.grown.includes(n)) out.grown.push(n);
-      if (t.level !== WIDE) continue;
-      // The corners stay out, so 20 tiles in all
-      const wide = around(s.size, t.at, 2).filter((j) => s.tiles[j].town < 0 && !(Math.abs((j % s.size) - (t.at % s.size)) === 2 && Math.abs(((j / s.size) | 0) - ((t.at / s.size) | 0)) === 2));
-      for (const j of wide) s.tiles[j].town = n;
-      out.ruins.push(...search(s, wide));
-      out.revealed.push(...reveal(s, [t.at], 3));
     }
+  });
+  // Where a town has no room left, it gets coins instead. That can also happen when a neighbor takes the last of it.
+  s.towns.forEach((t, n) => {
+    const spare = t.room - openSides(s, n).length;
+    if (spare <= 0) return;
+    t.room -= spare;
+    s.coins += spare * SMALL_COINS;
+    out.gifts.push({ town: n, coins: spare * SMALL_COINS });
   });
   const side = linkedCorners(s);
   s.towns.forEach((t, n) => {
@@ -651,34 +694,38 @@ export interface Preview {
 /** What would happen if this were built, without building it. */
 export function preview(s: State, i: number, kind: Kind): Preview {
   const t = s.tiles[i];
-  const near = INFO[kind].reach === 'town' ? landOf(s, t.town).filter((j) => j !== i) : around(s.size, i);
-  const read = () => near.map((j) => {
-    const o = s.tiles[j];
-    if (!o.kind || !mine(s, j)) return null;
-    return o.kind === 'home' ? { coins: 0, happy: happiness(s, j) } : { coins: earns(s, j), happy: 0 };
-  });
+  // The 8 tiles around it always matter, as building on a forest removes the trees
+  const near = [...new Set([...around(s.size, i), ...(INFO[kind].reach === 'town' ? landOf(s, t.town) : [])])].filter((j) => j !== i);
+  // Homes react to the new building, and Shops one step further react to those homes
+  const homes = near.filter((j) => s.tiles[j].kind === 'home' && mine(s, j));
+  const spots = [...new Set([...near, ...homes.flatMap((j) => around(s.size, j).filter((k) => s.tiles[k].kind === 'shop'))])].filter((j) => j !== i && s.tiles[j].kind && mine(s, j));
+  const read = () => spots.map((j) => (s.tiles[j].kind === 'home' ? { coins: 0, happy: happiness(s, j) } : { coins: earns(s, j), happy: 0 }));
   const before = read();
   const old = { ...t };
+  const levels = homes.map((j) => s.tiles[j].level);
   t.kind = kind;
-  t.level = kind === 'home' ? 1 : 0;
   if (t.feature === 'forest') t.feature = null;
+  const happy = kind === 'home' ? happiness(s, i) : null;
+  t.level = happy === null ? 0 : levelFor(happy, s.ideas);
+  for (const j of homes) s.tiles[j].level = levelFor(happiness(s, j), s.ideas);
   const after = read();
   const own = earns(s, i);
-  const happy = kind === 'home' ? happiness(s, i) : null;
+  let residents = residentsAt(t);
   Object.assign(t, old);
-  const people = (h: number) => HOMES[levelFor(h, s.ideas) - 1].residents;
-  let residents = happy === null ? 0 : people(happy);
-  const effects = near.flatMap((at, n) => {
-    const a = after[n];
-    const b = before[n];
-    if (!a || !b) return [];
-    const coins = a.coins - b.coins;
-    const change = a.happy - b.happy;
-    const more = s.tiles[at].kind === 'home' ? people(a.happy) - people(b.happy) : 0;
-    residents += more;
-    return coins || change ? [{ at, coins, happy: change, residents: more }] : [];
+  const more = new Map(homes.map((j, n) => {
+    const home = s.tiles[j];
+    const grown = residentsAt(home);
+    home.level = levels[n];
+    return [j, grown - residentsAt(home)];
+  }));
+  const effects = spots.flatMap((at, n) => {
+    const coins = after[n].coins - before[n].coins;
+    const change = after[n].happy - before[n].happy;
+    const people = more.get(at) ?? 0;
+    residents += people;
+    return coins || change ? [{ at, coins, happy: change, residents: people }] : [];
   });
-  return { cost: costOf(s, kind), own, happy, effects, residents, coins: own + effects.reduce((n, e) => n + e.coins, 0) };
+  return { cost: INFO[kind].cost, own, happy, effects, residents, coins: own + effects.reduce((n, e) => n + e.coins, 0) };
 }
 
 export const buildable = KINDS.filter((k) => k !== 'hall');

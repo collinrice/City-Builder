@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { IDEA, IDEAS, INFO, KINDS, LEVELS, MAPS, MAYOR, MAYORS, WIDE, needFor, perksFor, type Kind } from '../src/game/content';
+import { IDEA, IDEAS, INFO, KINDS, LEVELS, MAPS, MAYOR, MAYORS, SMALL_COINS, isMilestone, needFor, perksFor, ruleOf, type Kind } from '../src/game/content';
 import { describe as about, explainPlace, explainRoad } from '../src/game/explain';
 import { SIZE, VILLAGES, newGame } from '../src/game/mapgen';
 import { seeded } from '../src/game/random';
 import {
-  BRIDGE, CAPITAL_COINS, ROAD_COST, RUIN_COINS, STEPS, act, allowed, around, canPlace, city, cornersOf, costOf, earns, endTurn, ends, firstTarget, flanks, happiness, ideaCost, landOf, levelFor, linkedCorners, nextPieces, offers, pickPerk,
-  pickTarget, piece, preview, progress, residentsOf, roadPrice, roadToTown, scoutCost, starsOf, suits, walks, type State, type Tile,
+  BRIDGE, CAPITAL_COINS, ROAD_COST, RUIN_COINS, STEPS, act, allowed, around, canPlace, city, cornersOf, earns, endTurn, ends, firstTarget, flanks, freeRow, happiness, ideaCost, landOf, levelFor, linkedCorners, nextPieces, offers, openSides, pickPerk,
+  pickTarget, piece, preview, progress, residentsOf, roadPrice, roadToTown, SCOUT_COST, SIDES, rowOf, starsOf, suits, walks, type State, type Tile,
 } from '../src/game/rules';
 import { sound } from '../src/game/save';
 import { TASTES, playGame, playTurn } from '../tools/bot';
@@ -17,8 +17,8 @@ const OTHER = 6 * N + 10;
 function meadow(): State {
   const tile = (): Tile => ({ ground: 'grass', feature: null, town: -1, kind: null, level: 0 });
   const s: State = {
-    seed: 1, map: 'river', level: 'easy', mayor: 'marlow', size: N, tiles: Array.from({ length: N * N }, tile), coins: 1000, ideas: [...IDEAS], gifts: 0, seen: '1'.repeat(N * N), turn: 1, clock: 6, roads: [], scouts: [{ at: HALL, to: null, steps: STEPS }],
-    towns: [{ at: HALL, name: 'Home', joined: true, linked: true, level: 1, perks: [] }, { at: OTHER, name: 'Away', joined: false, linked: false, level: 1, perks: [] }],
+    seed: 1, map: 'river', level: 'easy', mayor: 'marlow', size: N, tiles: Array.from({ length: N * N }, tile), coins: 1000, ideas: IDEAS.filter((i) => !IDEA[i].adds), gifts: 0, seen: '1'.repeat(N * N), turn: 1, clock: 6, roads: [], scouts: [{ at: HALL, to: null, steps: STEPS }],
+    towns: [{ at: HALL, name: 'Home', joined: true, linked: true, level: 1, room: 0, perks: [] }, { at: OTHER, name: 'Away', joined: false, linked: false, level: 1, room: 0, perks: [] }],
     target: { goal: 'residents', amount: 999, stars: 1, turns: 3, coins: 10 }, offer: null, picks: [], met: [], done: false,
   };
   for (const [n, at, reach] of [[0, HALL, 2], [1, OTHER, 1]]) for (const j of [at, ...around(N, at, reach)]) s.tiles[j].town = n;
@@ -48,8 +48,12 @@ describe('what the rules say', () => {
   it('buildings earn what they promise', () => {
     const s = meadow();
     put(s, MID, 'shop');
-    NEAR.slice(0, 3).forEach((i) => put(s, i, 'home'));
+    NEAR.slice(0, 2).forEach((i) => put(s, i, 'home', 3));
     expect(earns(s, MID)).toBe(3 * said('shop')[0]);
+    put(s, NEAR[2], 'shop');
+    expect(earns(s, MID)).toBe(3 * said('shop')[0] + said('shop')[1]);
+    NEAR.slice(3, 6).forEach((i) => put(s, i, 'shop'));
+    expect(earns(s, MID), 'never less than nothing').toBe(0);
     for (const [kind, a, b] of [['factory', 'mine', 'lumber'], ['market', 'farm', 'harbor']] as const) {
       const f = meadow();
       put(f, MID, kind);
@@ -70,6 +74,43 @@ describe('what the rules say', () => {
     f.towns[0].level = 4;
     expect(earns(f, HALL)).toBe(4 + CAPITAL_COINS);
     expect(earns(f, OTHER), 'a free village pays nothing').toBe(0);
+  });
+});
+
+describe('ideas that connect buildings', () => {
+  const said = (k: Kind, idea: (typeof IDEAS)[number]) => { const extra = ruleOf(k, [idea]).replace(INFO[k].rule, ''); return Number(/\+\[(\d+)/.exec(extra)?.[1]); };
+
+  it('do what they say, and nothing before they are learned', () => {
+    for (const [idea, kind] of [['freshfood', 'farm'], ['boardwalks', 'harbor']] as const) {
+      const s = meadow();
+      put(s, MID, 'home');
+      put(s, NEAR[0], kind);
+      expect(happiness(s, MID)).toBe(0);
+      s.ideas.push(idea);
+      expect(happiness(s, MID), idea).toBe(said(kind, idea));
+      expect(IDEA[idea].rule).toContain(`+${said(kind, idea)} happiness`);
+    }
+    const s = meadow();
+    put(s, MID, 'park');
+    put(s, NEAR[0], 'shop');
+    put(s, NEAR[1], 'theater');
+    expect(earns(s, MID)).toBe(0);
+    s.ideas.push('fairs');
+    expect(earns(s, MID)).toBe(2 * said('park', 'fairs'));
+    const f = meadow();
+    put(f, MID, 'home');
+    put(f, NEAR[0], 'mine');
+    put(f, NEAR[1], 'factory');
+    expect(happiness(f, MID)).toBe(-3);
+    f.ideas.push('clean');
+    expect(happiness(f, MID)).toBe(0);
+    for (const k of ['mine', 'factory'] as const) expect(ruleOf(k, ['clean'])).not.toContain('-[');
+  });
+
+  it('fill the ideas page: three in each of five columns', () => {
+    const spots = new Set(IDEAS.map((i) => `${IDEA[i].branch}/${IDEA[i].tier}`));
+    expect(spots.size).toBe(15);
+    for (const i of IDEAS) if (IDEA[i].needs) expect(IDEA[IDEA[i].needs!].branch).toBe(IDEA[i].branch);
   });
 });
 
@@ -95,28 +136,73 @@ describe('homes and towns', () => {
     expect(levelFor(99, [])).toBe(2);
   });
 
-  it('towns level up at once, without a highest level, and grow their land', () => {
+  /** The capital with only its first 8 tiles. */
+  const small = () => {
     const s = meadow();
     for (const i of around(N, HALL, 2)) if (!around(N, HALL).includes(i)) s.tiles[i].town = -1;
-    const [first, ...rest] = around(N, HALL);
-    rest.slice(0, 5).forEach((i) => put(s, i, 'home', 1));
-    rest.slice(5).forEach((i) => put(s, i, 'school'));
-    s.coins = 1000;
+    return s;
+  };
+
+  it('towns level up at once: rows of land, then coins, and a choice every third level', () => {
+    const s = small();
+    const ring = around(N, HALL);
     expect(landOf(s, 0)).toHaveLength(8);
-    const done = act(s, { do: 'place', at: first, kind: 'home' })!;
+    act(s, { do: 'place', at: ring[0], kind: 'home' });
+    const done = act(s, { do: 'place', at: ring[1], kind: 'home' })!;
     expect(done.grown).toEqual([0]);
-    expect(s.towns[0].level).toBeGreaterThanOrEqual(WIDE);
-    expect(landOf(s, 0)).toHaveLength(20);
-    expect(s.picks[0]).toEqual({ town: 0, level: 2 });
-    expect(allowed(s, { do: 'learn', idea: 'steel' }), 'the reward comes first').toBe(false);
+    expect(s.towns[0]).toMatchObject({ level: 2, room: 1 });
+    expect(s.picks).toEqual([]);
+    expect(openSides(s, 0)).toEqual([...SIDES]);
+    s.tiles[freeRow(s, 0, 1)[0]].feature = 'ruin';
     const { coins } = s;
+    const claimed = act(s, { do: 'grow', town: 0, side: 1 })!;
+    expect(claimed.land).toEqual([HALL - N + 2, HALL + 2, HALL + N + 2]);
+    expect(s.coins - coins).toBe(RUIN_COINS);
+    expect(landOf(s, 0)).toHaveLength(11);
+    expect(openSides(s, 0)).toEqual([0, 2, 3]);
+    expect(act(s, { do: 'grow', town: 0, side: 0 }), 'one row for each level').toBeNull();
+    // Far ahead: four rows in all, the rest is coins
+    s.towns[0].level = 1;
+    s.towns[0].room = 0;
+    s.towns[0].perks = [{ joy: 9 }];
+    for (const j of ring.slice(2)) put(s, j, 'home', 4);
+    const before = s.coins;
+    s.picks = [];
+    const far = act(s, { do: 'walk', scout: 0, to: HALL })!;
+    const levels = Array.from({ length: s.towns[0].level - 1 }, (_, k) => k + 2);
+    const quiet = levels.filter((l) => !isMilestone(l)).length;
+    expect(s.picks.map((p) => p.level)).toEqual(levels.filter(isMilestone));
+    expect(s.towns[0].room).toBe(3);
+    expect(quiet).toBeGreaterThan(3);
+    expect(far.gifts).toEqual([{ town: 0, coins: (quiet - 3) * SMALL_COINS }]);
+    expect(s.coins - before).toBe((quiet - 3) * SMALL_COINS);
+    expect(allowed(s, { do: 'grow', town: 0, side: 0 }), 'the reward comes first').toBe(false);
     pickPerk(s, 0);
-    expect(s.coins - coins).toBe(perksFor(2)[0].coins);
-    const happy = happiness(s, first);
+    expect(s.coins - before).toBe((quiet - 3) * SMALL_COINS + perksFor(3)[0].coins!);
+    const happy = happiness(s, ring[0]);
     pickPerk(s, 1);
-    expect(happiness(s, first) - happy).toBe(perksFor(3)[1].joy);
-    for (let l = 2; l < 40; l++) { expect(needFor(l + 1)).toBeGreaterThan(needFor(l)); expect(perksFor(l)).toHaveLength(2); }
+    expect(happiness(s, ring[0]) - happy).toBe(perksFor(6)[1].joy);
+    s.picks = [];
+    for (const side of [0, 2, 3] as const) expect(act(s, { do: 'grow', town: 0, side })!.land).toHaveLength(3);
+    expect(landOf(s, 0)).toHaveLength(20);
+    for (let l = 2; l < 40; l++) { expect(needFor(l + 1)).toBeGreaterThan(needFor(l)); if (isMilestone(l)) expect(perksFor(l)).toHaveLength(2); }
     expect(needFor(30) - needFor(29)).toBe(needFor(20) - needFor(19));
+  });
+
+  it('rows never leave the map or take land from another town', () => {
+    expect(rowOf(N, N + 1, 0)).toEqual([]);
+    expect(rowOf(N, N + 1, 1)).toHaveLength(3);
+    const s = small();
+    s.towns[0].room = 1;
+    for (const j of rowOf(N, HALL, 1)) s.tiles[j].town = 1;
+    expect(openSides(s, 0)).toEqual([0, 2, 3]);
+    expect(act(s, { do: 'grow', town: 0, side: 1 })).toBeNull();
+    // A neighbor takes the last of the land, so the waiting row turns into coins
+    for (const side of SIDES) for (const j of rowOf(N, HALL, side)) s.tiles[j].town = 1;
+    const { coins } = s;
+    act(s, { do: 'walk', scout: 0, to: HALL });
+    expect(s.towns[0].room).toBe(0);
+    expect(s.coins - coins).toBe(SMALL_COINS);
   });
 });
 
@@ -149,13 +235,13 @@ describe('scouts', () => {
     expect(walks(s, HALL).cost[far]).toBeCloseTo(2, 1);
   });
 
-  it('can be hired in any of your towns, for more each time', () => {
+  it('can be hired in any of your towns', () => {
     const s = meadow();
-    const price = scoutCost(s);
     expect(act(s, { do: 'hire', at: OTHER })).toBeNull();
+    const { coins } = s;
     act(s, { do: 'hire', at: HALL });
+    expect(coins - s.coins).toBe(SCOUT_COST);
     expect(s.scouts).toHaveLength(2);
-    expect(scoutCost(s)).toBeGreaterThan(price);
   });
 });
 
@@ -311,16 +397,17 @@ describe('actions', () => {
     }
   });
 
-  it('prices rise with each building and idea', () => {
+  it('prices stay the same, however much you have', () => {
     const s = meadow();
-    s.ideas = ['farming'];
-    const [home, idea] = [costOf(s, 'home'), ideaCost(s, 'mining')];
-    put(s, MID, 'home');
-    s.ideas.push('markets');
-    expect(costOf(s, 'home')).toBeGreaterThan(home);
-    expect(ideaCost(s, 'mining')).toBeGreaterThan(idea);
+    s.ideas = [];
+    const idea = ideaCost(s, 'farming');
+    const { coins } = s;
+    NEAR.slice(0, 3).forEach((at) => { act(s, { do: 'place', at, kind: 'park' }); });
+    expect(coins - s.coins).toBe(3 * INFO.park.cost);
+    act(s, { do: 'learn', idea: 'mining' });
+    expect(ideaCost(s, 'farming')).toBe(idea);
     s.gifts = 1;
-    expect(ideaCost(s, 'mining')).toBe(0);
+    expect(ideaCost(s, 'farming')).toBe(0);
   });
 });
 
@@ -340,6 +427,12 @@ describe('maps', () => {
       s.seen = '1'.repeat(SIZE * SIZE);
       const roads = s.towns.flatMap((_, n) => roadToTown(s, n)?.price ?? []);
       expect(roads.length, `${seed} has towns to connect`).toBeGreaterThanOrEqual(3);
+      // Every village can start one strong pairing on its first land
+      for (const t of s.towns) {
+        const ring = around(SIZE, t.at);
+        const best = (sites: Kind[]) => Math.max(...ring.filter((i) => suits(s.tiles[i], 'shop')).map((i) => around(SIZE, i).filter((k) => ring.includes(k) && sites.some((x) => suits(s.tiles[k], x))).length));
+        expect(Math.max(best(['farm', 'harbor']), best(['mine', 'lumber'])), `${seed} ${t.name} has room for a pairing`).toBeGreaterThanOrEqual(2);
+      }
       expect(Math.min(...roads), `${seed} has a road it can pay for soon`).toBeLessThanOrEqual(20);
     }
   });

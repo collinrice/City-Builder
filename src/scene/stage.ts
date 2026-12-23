@@ -284,6 +284,15 @@ export class Stage {
     return { x: ((p.x + 1) / 2) * this.width, y: ((1 - p.y) / 2) * this.height };
   }
 
+  /** Screen position two tiles away from this one: 0 is up, 1 right, 2 down and 3 left on the map grid. */
+  beside(i: number, side: number) {
+    const p = this.terrain.at(i);
+    p.x += side === 1 ? 2 : side === 3 ? -2 : 0;
+    p.z += side === 0 ? -2 : side === 2 ? 2 : 0;
+    p.project(this.camera);
+    return { x: ((p.x + 1) / 2) * this.width, y: ((1 - p.y) / 2) * this.height };
+  }
+
   /** The nearest of these corners to a point on the screen, if one is close enough to mean it. */
   pickCorner(x: number, y: number, from: Iterable<number>): number | null {
     let best: number | null = null;
@@ -807,7 +816,7 @@ export class Stage {
       glass.visible = !!m.windows;
       if (m.windows) glass.geometry = m.windows;
       const tall = Math.max(0.5, m.height);
-      const half = look.startsWith('scout') ? 0.36 : Math.max(0.62, (tall * Math.cos(PITCH) + 1.2 * Math.sin(PITCH)) / 2 + 0.03);
+      const half = look.startsWith('scout') ? 0.36 : Math.max(0.56, (tall * Math.cos(PITCH) + 1.2 * Math.sin(PITCH)) / 2 + 0.03);
       const middle = new THREE.Vector3(0, tall / 2 + SEA / 4, 0);
       cam.position.copy(VIEW).multiplyScalar(15).add(middle);
       cam.lookAt(middle);

@@ -1,6 +1,6 @@
 # Cornerstone
 
-A turn-based city builder for iPhone, played in portrait. Send a scout to open villages, connect them with roads, and place every building by hand. Each goal you meet adds turns to the clock and earns stars. 10 stars win, and the game goes on until the clock runs out. A game saves after every move, and works offline.
+A turn-based city builder for iPhone, played in portrait. Send a scout to open villages, connect them with roads, and place every building by hand. Towns grow row by row, on the side you choose. Each goal you meet adds turns to the clock and earns stars. 10 stars win, and the game goes on until the clock runs out. A game saves after every move, and works offline.
 
 ## Put it on an iPhone
 

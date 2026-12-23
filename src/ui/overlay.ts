@@ -1,3 +1,4 @@
+import type { Side } from '../game/rules';
 import type { Stage } from '../scene/stage';
 
 export interface Badge { at: number; height: number; coins?: number; hearts?: number; people?: number; /** Show the hearts as an amount, not a change. */ total?: boolean; strong?: boolean }
@@ -6,6 +7,8 @@ export interface Plate { at: number; height: number; name: string; color: string
 export interface Dot { corner: number; price: number | null }
 /** A scout that can still walk. */
 export interface Pin { scout: number; steps: number; picked: boolean; color: string; on: string }
+/** Where a town can claim a row of land: an arrow on the middle of that row. */
+export interface Arrow { town: number; side: Side; from: number; to: { x: number; y: number }; color: string; on: string }
 interface Float { at: number; height: number; text: string; color: string; age: number; wait: number }
 
 const FONT = '"Overpass Variable", system-ui, sans-serif';
@@ -16,6 +19,7 @@ export class Overlay {
   plates: Plate[] = [];
   dots: Dot[] = [];
   pins: Pin[] = [];
+  arrows: Arrow[] = [];
   private floats: Float[] = [];
   private g: CanvasRenderingContext2D;
   private scale = 1;
@@ -44,6 +48,12 @@ export class Overlay {
     this.floats = [];
     this.dots = [];
     this.pins = [];
+    this.arrows = [];
+  }
+
+  /** The arrow at this point of the screen, if there is one. */
+  arrowAt(x: number, y: number) {
+    return this.arrows.map((a) => ({ a, d: Math.hypot(a.to.x - x, a.to.y - y) })).filter((o) => o.d < 25).sort((p, q) => p.d - q.d)[0]?.a ?? null;
   }
 
   draw(dt: number) {
@@ -66,6 +76,10 @@ export class Overlay {
     for (const d of this.dots) {
       const at = stage.projectCorner(d.corner, 0.07);
       if (inside(at)) this.dot(d, at.x, at.y);
+    }
+    for (const a of this.arrows) {
+      a.to = stage.beside(a.from, a.side);
+      if (inside(a.to)) this.arrow(a);
     }
     for (const p of this.pins) {
       const at = stage.scoutAt(p.scout);
@@ -171,6 +185,28 @@ export class Overlay {
     g.fillStyle = '#0f1922';
     g.fillText(String(d.price), x, y + 5.3);
     g.textAlign = 'left';
+  }
+
+  private arrow({ from, to, color, on }: Arrow) {
+    const { g } = this;
+    const start = this.stage.project(from, 0);
+    this.disc(to.x, to.y + 2, 18, 'rgba(15,25,34,.4)');
+    this.disc(to.x, to.y, 17, '#fff');
+    this.disc(to.x, to.y, 14.5, color);
+    g.save();
+    g.translate(to.x, to.y);
+    g.rotate(Math.atan2(to.y - start.y, to.x - start.x));
+    g.strokeStyle = on;
+    g.lineWidth = 3.4;
+    g.lineCap = g.lineJoin = 'round';
+    g.beginPath();
+    g.moveTo(-6, 0);
+    g.lineTo(6, 0);
+    g.moveTo(1, -5);
+    g.lineTo(6, 0);
+    g.lineTo(1, 5);
+    g.stroke();
+    g.restore();
   }
 
   /** How many steps a scout has left, in a drop that points at it. */

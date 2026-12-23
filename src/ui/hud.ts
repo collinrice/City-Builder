@@ -1,7 +1,7 @@
 /** Everything around the map while playing: numbers on top, the build bar below, and what is picked floating in between. */
-import { IDEAS, INFO, TOOL, WIN, isTool, type Kind, type Site, type Tool } from '../game/content';
+import { IDEAS, INFO, TOOL, WIN, isTool, ruleOf, type Idea, type Kind, type Site, type Tool } from '../game/content';
 import { goalHint, goalText, rewardText, type About } from '../game/explain';
-import { ROAD_COST, buildable, canLearn, canPlace, city, costOf, ideaCost, mine, progress, scoutCost, starsOf, unlocked, type State } from '../game/rules';
+import { ROAD_COST, buildable, canLearn, canPlace, city, ideaCost, mine, progress, SCOUT_COST, starsOf, unlocked, type State } from '../game/rules';
 import { el, icon, plural, replay, rich, signed } from './dom';
 import { GOAL_ICON, dress, lookFor, stars, type Pictures } from './panels';
 import { reaches } from './reach';
@@ -138,7 +138,7 @@ export class Hud {
       this.cards.scrollLeft = 0;
     }
     for (const [k, card] of this.cardFor) {
-      const price = k === 'road' ? ROAD_COST : k === 'scout' ? scoutCost(s) : costOf(s, k);
+      const price = k === 'road' ? ROAD_COST : k === 'scout' ? SCOUT_COST : INFO[k].cost;
       card.classList.toggle('picked', k === picked);
       card.setAttribute('aria-pressed', String(k === picked));
       card.classList.toggle('dear', price > s.coins);
@@ -165,9 +165,9 @@ export class Hud {
   }
 
   /** A building is picked, but no tile yet. */
-  building(kind: Kind, spots: number, short: number) {
+  building(kind: Kind, ideas: readonly Idea[], spots: number, short: number) {
     const hint = short > 0 ? `You need ${plural(short, 'more coin', 'more coins')}.` : spots ? '' : NOWHERE[INFO[kind].site];
-    this.setDetail(this.head(INFO[kind].name), el('p', {}, ...rich(INFO[kind].rule), hint ? el('span.warn', {}, ` ${hint}`) : ''), reaches(kind));
+    this.setDetail(this.head(INFO[kind].name), el('p', {}, ...rich(ruleOf(kind, ideas)), hint ? el('span.warn', {}, ` ${hint}`) : ''), reaches(kind));
   }
 
   /** A road or a scout. With `ready`, there is something to build. */

@@ -1,5 +1,5 @@
 /** The full-screen panels: new game, ideas, results and help. */
-import { HAPPY, HOMES, IDEA, IDEAS, INFO, LEVELS, MAP, MAPS, MAYOR, MAYORS, WIDE, WIN, perksFor, type Goal, type Idea, type Level, type MapType, type Mayor, type Perk, type Tool } from '../game/content';
+import { HAPPY, HOMES, IDEA, IDEAS, INFO, LEVELS, MAP, MAPS, MAYOR, MAYORS, SMALL_COINS, WIN, perksFor, type Goal, type Idea, type Level, type MapType, type Mayor, type Perk, type Tool } from '../game/content';
 import { goalHint, goalText, now, perkText, rewardText } from '../game/explain';
 import { CAPITAL_COINS, ROAD_COST, STEPS, canLearn, city, ideaCost, starsOf, type State } from '../game/rules';
 import type { Choices, Save } from '../game/save';
@@ -71,7 +71,7 @@ export function startPanel(save: Save, picture: Pictures, on: { start: (c: Choic
 
 // --- Ideas -----------------------------------------------------------------------------
 
-const PICTURE: Partial<Record<Idea, string>> = { masonry: 'home3-0', steel: 'home4-0', engineering: 'bridge' };
+const PICTURE: Partial<Record<Idea, string>> = { masonry: 'home3-0', steel: 'home4-0', engineering: 'bridge', freshfood: 'stall', clean: 'turbine', boardwalks: 'boardwalk', fairs: 'fair' };
 const BRANCH = ['#ffd257', '#7be08a', '#ff9d6b', '#6fdcff', '#e2a6ff'];
 
 /** A sheet of blueprints. Learning an idea turns its drawing into the real thing. */
@@ -127,7 +127,7 @@ export function ideasPanel(s: State, picture: Pictures, learn: (i: Idea) => bool
   }));
   const panel = el('section.sheet.ideas', { role: 'dialog', 'aria-label': 'Ideas' },
     el('header', {}, el('h2', {}, 'Ideas'), purse, el('button.round', { onclick: close, ariaLabel: 'Close' }, icon('close'))),
-    el('p.note', {}, s.gifts ? 'Your reward: the next idea is free.' : 'Each idea you learn makes the next one cost 4 coins more.'),
+    el('p.note', {}, s.gifts ? 'Your reward: the next idea is free.' : 'Start at the bottom. The top row gives your buildings new ways to help each other.'),
     tree, about);
   show(IDEAS.find((i) => canLearn(s, i) && s.coins >= ideaCost(s, i)) ?? IDEAS.find((i) => canLearn(s, i)) ?? 'farming');
   return panel;
@@ -147,7 +147,7 @@ export function perkPanel(s: State, pick: (which: 0 | 1) => void) {
   const { town, level } = s.picks[0];
   const show = (p: Perk, which: 0 | 1) => el('button.option', { onclick: () => pick(which) }, icon(p.joy ? 'heart' : 'coin'), el('span', {}, el('b', {}, perkText(p)[0]), el('span', {}, perkText(p)[1])));
   const [a, b] = perksFor(level);
-  return choice(`${s.towns[town].name} is now level ${level}`, `${level === WIDE ? 'Its land grew from 8 to 20 tiles. ' : ''}Pick a reward.`, show(a, 0), show(b, 1));
+  return choice(`${s.towns[town].name} is now level ${level}`, 'This is a milestone, so you pick a reward.', show(a, 0), show(b, 1));
 }
 
 export function targetPanel(s: State, pick: (which: number) => void) {
@@ -190,10 +190,11 @@ export function helpPanel(picture: Pictures, close: () => void) {
     el('div.help', {}, el('span.stand', {}, icon('star')), el('div', {}, el('h3', {}, 'Choosing goals'), el('p', {}, 'After each goal you pick the next from three. Daring goals ask for more, but earn more stars and better rewards. Goals get harder as you go. Turns you have left carry over.'))),
     item('scout-marlow', 'Scouts', `Tap your scout, then a tile to send it there, even into the clouds. It walks ${STEPS} tiles a turn, twice as fast along roads and slower over water and mountains. A village becomes yours when a scout walks onto its land.`),
     item('road', 'Roads', `Roads run between tiles and cost ${ROAD_COST} coins a piece. A town with a road to your capital pays coins equal to its level every turn. Crossing open water or mountains needs Engineering and costs double.`),
-    item('home2-0', 'Growing towns', `A town goes up a level as soon as enough residents live in it, and there is no highest level. Each level pays 1 more coin a turn and lets you pick a reward. At level ${WIDE} its land grows from 8 to 20 tiles.`),
+    item('home2-0', 'Growing towns', `A town goes up a level as soon as enough residents live in it, and there is no highest level. Each level pays 1 more coin a turn. Every third level is a milestone, where you pick a reward. The levels between bring a row of land, up to 20 tiles: tap an arrow to choose the side. Once a town has no room left, it gets ${SMALL_COINS} coins instead.`),
     item('home3-0', 'Growing homes', `Homes grow or shrink right away when their happiness changes. A ${HOMES[1].name.toLowerCase()} needs ${HOMES[1].needs} happiness, an ${HOMES[2].name.toLowerCase()} ${HOMES[2].needs} and a ${HOMES[3].name.toLowerCase()} ${HOMES[3].needs}. The last two also need an idea.`),
     el('div.help', {}, diagram(), el('div', {}, el('h3', {}, 'What affects what'), el('p', {}, 'Buildings affect the 8 tiles around them, corners included, even in another of your towns. Schools and Theaters affect every home in their own town instead.'))),
-    item('market', 'Earning coins', `You collect coins each time you end your turn. Your capital pays its level plus ${CAPITAL_COINS}. The best earners work together: Farms and Harbors feed Markets, and Mines and Lumber Camps feed Factories. Each time you build something, the next one of the same kind costs more.`),
+    item('market', 'Earning coins', `You collect coins each time you end your turn. Your capital pays its level plus ${CAPITAL_COINS}. The best earners work together: Farms and Harbors feed Markets, and Mines and Lumber Camps feed Factories. Shops earn from the residents around them, but take customers from each other. Prices never change.`),
+    item('stall', 'Ideas that connect things', 'The ideas in the top row add no new buildings. They give buildings you already have a new way to help each other, so pick the ones that suit your towns.'),
     el('p.note', {}, `A happy home is one with ${HAPPY} happiness or more.`),
   );
 }

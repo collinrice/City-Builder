@@ -1,10 +1,10 @@
 import './ui/style.css';
-import { INFO, MAYOR, MAYORS, TOOL, WIN, isTool, needFor, type Idea, type Kind, type Tool } from './game/content';
+import { IDEA, INFO, MAYOR, MAYORS, TOOL, WIN, isTool, needFor, type Idea, type Kind, type Tool } from './game/content';
 import { describe, explainPlace, explainRoad } from './game/explain';
 import { newGame } from './game/mapgen';
 import {
-  CLEAR_COST, FILL_COST, RUIN_COINS, act, canClear, canFill, canPlace, city, costOf, earns, endTurn as finishTurn, mine, pickPerk, pickTarget, preview, residentsOf, linkedCorners, nextPieces, roadPrice, scoutCost, starsOf, walks,
-  type Outcome, type State,
+  CLEAR_COST, FILL_COST, RUIN_COINS, act, canClear, canFill, canPlace, city, earns, endTurn as finishTurn, mine, pickPerk, pickTarget, preview, residentsOf, linkedCorners, nextPieces, roadPrice, SCOUT_COST, openSides, starsOf, walks,
+  type Outcome, type Side, type State,
 } from './game/rules';
 import { load, store, type Choices } from './game/save';
 import { lookOf } from './scene/models';
@@ -28,7 +28,7 @@ const stage = new Stage(mapCanvas);
 const overlay = new Overlay(labelCanvas, stage);
 
 // --- Pictures for the menus -------------------------------------------------------------
-const looks = [...(Object.keys(INFO) as Kind[]).filter((k) => k !== 'hall').map(lookFor), 'home2-0', 'home3-0', 'home4-0', 'bridge', 'chapel-free', 'road', ...MAYORS.map((m) => `scout-${m}`), ...MAYORS.map((m) => lookOf('hall', { mayor: m, town: 'capital' }))];
+const looks = [...(Object.keys(INFO) as Kind[]).filter((k) => k !== 'hall').map(lookFor), 'home2-0', 'home3-0', 'home4-0', 'bridge', 'chapel-free', 'road', 'stall', 'turbine', 'boardwalk', 'fair', ...MAYORS.map((m) => `scout-${m}`), ...MAYORS.map((m) => lookOf('hall', { mayor: m, town: 'capital', level: 3 }))];
 const pictures = stage.portraits(looks);
 const picture = (look: string) => {
   const from = pictures.get(look)!;
@@ -47,6 +47,8 @@ let kind: Tool | null = null;
 let at: number | null = null;
 /** The scout that is picked. */
 let scout: number | null = null;
+/** It was picked for you, not by you. Then a tap on your own land still means that land. */
+let offered = false;
 /** The road being laid out, corner by corner, and where it could go next. */
 let plan: { corner: number; piece: number }[] = [];
 let nexts = new Map<number, number>();
@@ -89,9 +91,10 @@ function plates() {
     if (!seen(t.at)) return [];
     if (!t.joined) return [{ at: t.at, height: 1.25, name: t.name, color: '#22313f', on: '#ffffff', you: false }];
     const base = needFor(t.level);
-    return [{ at: t.at, height: !n || t.level >= 3 ? 1.72 : 1.25, name: t.name, color: m.color, on: m.on, you: !n, level: t.level, linked: t.linked, share: Math.max(0, residentsOf(game, n) - base) / (needFor(t.level + 1) - base) }];
+    return [{ at: t.at, height: t.level >= 9 ? 3.1 : t.level >= 6 ? 2 : t.level >= 3 ? 1.75 : n ? 1.25 : 1.5, name: t.name, color: m.color, on: m.on, you: !n, level: t.level, linked: t.linked, share: Math.max(0, residentsOf(game, n) - base) / (needFor(t.level + 1) - base) }];
   });
   overlay.pins = playing && !busy && !kind ? game.scouts.flatMap((u, n) => (scout === n || (u.steps > 0 && u.to === null) ? [{ scout: n, steps: u.steps, picked: scout === n, color: m.color, on: m.on }] : [])) : [];
+  overlay.arrows = playing && !busy && !kind ? game.towns.flatMap((t, n) => (t.joined && t.room > 0 ? openSides(game, n).map((side) => ({ town: n, side, from: t.at, to: stage.beside(t.at, side), color: m.color, on: m.on })) : [])) : [];
 }
 
 function refresh(instantly = false) {
@@ -115,9 +118,9 @@ function refresh(instantly = false) {
     game.towns.forEach((t) => { if (t.joined) marks.set(t.at, 'open'); });
     at ??= game.towns[0].at;
     marks.set(at, 'chosen');
-    hud.tool('scout', `${TOOL.scout.rule} It starts in ${game.towns[game.tiles[at].town].name}. Tap another town to start there.`, { label: 'Hire', price: scoutCost(game), ok: scoutCost(game) <= game.coins });
+    hud.tool('scout', `${TOOL.scout.rule} It starts in ${game.towns[game.tiles[at].town].name}. Tap another town to start there.`, { label: 'Hire', price: SCOUT_COST, ok: SCOUT_COST <= game.coins });
   } else if (kind) {
-    const price = costOf(game, kind);
+    const price = INFO[kind].cost;
     const spots = game.tiles.flatMap((_, i) => (canPlace(game, i, kind as Kind) ? [i] : []));
     for (const i of spots) marks.set(i, 'open');
     if (at !== null && canPlace(game, at, kind)) {
@@ -139,7 +142,7 @@ function refresh(instantly = false) {
         const hearts = v.happy ?? v.effects.reduce((n, e) => n + e.happy, 0);
         if (v.coins || hearts || kind === 'home') overlay.badges.push({ at: i, height: 0.05, coins: v.coins || undefined, hearts: hearts || kind === 'home' ? hearts : undefined, total: kind === 'home' });
       }
-      hud.building(kind, spots.length, price - game.coins);
+      hud.building(kind, game.ideas, spots.length, price - game.coins);
     }
   } else if (scout !== null) {
     const u = game.scouts[scout];
@@ -208,7 +211,19 @@ function tapAt(x: number, y: number) {
     const c = stage.pickCorner(x, y, [...nexts.keys(), ...plan.map((p) => p.corner)]);
     if (c !== null) return tapCorner(c);
   }
+  const arrow = overlay.arrowAt(x, y);
+  if (arrow) return claim(arrow.town, arrow.side);
   tapTile(stage.pick(x, y));
+}
+
+/** A town takes a row of land on this side. */
+function claim(town: number, side: Side) {
+  if (busy) return;
+  const done = act(game, { do: 'grow', town, side });
+  if (!done) return;
+  tap();
+  after(done, game.towns[town].at);
+  for (const i of done.land) stage.hop(i, 1.2);
 }
 
 function tapCorner(c: number) {
@@ -229,7 +244,8 @@ function tapTile(i: number | null) {
     const n = scout;
     // Tapping the scout again lets go of it, and shows the tile it stands on
     if (i === null) return drop();
-    if (i !== game.scouts[n].at) return send(n, i);
+    const land = offered && i !== game.scouts[n].at && mine(game, i);
+    if (!land && i !== game.scouts[n].at) return send(n, i);
     scout = null;
     at = i;
     return refresh();
@@ -245,6 +261,7 @@ function tapTile(i: number | null) {
   if (here >= 0 && at !== i) {
     tap();
     scout = here;
+    offered = false;
     at = null;
     refresh();
     return stage.ensure(i!, hud.cover());
@@ -289,6 +306,9 @@ function show(o: Outcome, from: number): number {
   for (const n of o.opened) { party(n, 22); hud.toast(`${game.towns[n].name} is yours. Build on its land, and connect it with a road.`, 3.2); }
   for (const n of o.linked) if (n) { party(n, 14); overlay.float(game.towns[n].at, `+${earns(game, game.towns[n].at)} a turn`, '#ffd257', time + 0.1, 1.1); }
   for (const n of o.grown) { party(n, 20); time += 0.35; }
+  for (const g of o.gifts) overlay.float(game.towns[g.town].at, `+${g.coins}`, '#ffd257', time + 0.1, 1.1);
+  const wide = o.grown.find((n) => game.towns[n].room > 0);
+  if (wide !== undefined && !o.opened.length) hud.toast(`${game.towns[wide].name} is now level ${game.towns[wide].level}. Tap an arrow to choose where it grows.`, 3.4);
   for (const r of o.ruins) stage.later(start, () => {
     overlay.float(r, `+${RUIN_COINS}`, '#ffd257', 0, 0.4);
     stage.confetti(r, ['#ffbf2b', '#fff0c2']);
@@ -340,11 +360,12 @@ function build() {
     kind = null;
     at = null;
     scout = game.scouts.length - 1;
+    offered = false;
     return after(done, here);
   }
   const k: Kind = kind;
   const v = preview(game, here, k);
-  const price = costOf(game, k);
+  const price = INFO[k].cost;
   const done = act(game, { do: 'place', at: here, kind: k });
   if (!done) return;
   tap();
@@ -369,6 +390,20 @@ function send(n: number, to: number) {
   scout = u.steps > 0 && u.to === null && done.walked.length ? n : null;
   at = null;
   after(done, u.at);
+  // On to the next one that still waits
+  if (scout === null && offered) wake();
+}
+
+/** Picks a scout that has nothing to do, as long as there is something left to find. */
+function wake() {
+  if (!playing || busy || kind || at !== null || scout !== null) return;
+  const left = game.seen.includes('0') || game.towns.some((t) => !t.joined) || game.tiles.some((t) => t.feature === 'ruin');
+  const n = game.scouts.findIndex((u) => u.to === null && u.steps > 0);
+  if (!left || n < 0) return;
+  scout = n;
+  offered = true;
+  refresh();
+  stage.ensure(game.scouts[n].at, hud.cover());
 }
 
 function work(what: 'fill' | 'clear', i: number) {
@@ -405,7 +440,7 @@ function openIdeas() {
 
 function learned(idea: Idea) {
   const k = (Object.keys(INFO) as Kind[]).find((x) => INFO[x].idea === idea);
-  hud.toast(k ? `You can now build the ${INFO[k].name}.` : idea === 'engineering' ? 'Roads can now cross open water and mountains.' : idea === 'masonry' ? 'Happy townhouses now become apartment blocks.' : 'Happy apartment blocks now become towers.');
+  hud.toast(k ? `You can now build the ${INFO[k].name}.` : idea === 'engineering' ? 'Roads can now cross open water and mountains.' : idea === 'masonry' ? 'Happy townhouses now become apartment blocks.' : idea === 'steel' ? 'Happy apartment blocks now become towers.' : `${IDEA[idea].name}: ${IDEA[idea].rule}`, k ? 2.6 : 3.8);
   if (k) kind = k;
 }
 
@@ -432,9 +467,13 @@ async function endTurn() {
   busy = false;
   if (game.done) return finish();
   stage.setTime(game.turn, DAY);
+  morning = true;
   refresh();
   decide();
 }
+
+/** A new turn has begun, and nobody has looked at the scouts yet. */
+let morning = false;
 
 /** Asks for every choice that is still open: rewards of towns first, then the next goal. */
 function decide() {
@@ -458,6 +497,8 @@ function decide() {
   } else {
     if (game.gifts && !game.done) hud.toast('Your next idea is free. Tap the light bulb to pick it.', 3.4);
     else if (game.clock === 1) hud.toast('This is your last turn, unless you meet the goal now.', 3.4);
+    if (morning) wake();
+    morning = false;
     return;
   }
   dress(p, game.mayor);
@@ -527,15 +568,17 @@ function teach() {
   const joined = game.towns.filter((t) => t.joined).length;
   const linked = game.towns.filter((t) => t.linked).length;
   if (!have('home')) return step('home', 'Welcome, Mayor! Tap Home below to build your first home.', 'Tap a tile to try it out. The heart shows how happy a home would be there, so look for a high number.');
+  const wide = game.towns.find((t) => t.room > 0);
+  if (wide && !kind && game.turn <= 9) return say(`${wide.name} went up a level and can claim a row of land. Tap one of the arrows around it to pick the side.`, null);
   if (joined === 1 && game.scouts[0].to === null && game.scouts[0].steps > 0) {
     return say(scout === null ? 'Now tap your scout, the little figure with the flag.' : game.towns.some((t) => !t.joined && seen(t.at)) ? 'Tap a village with a white border. It becomes yours when your scout gets there.' : 'Tap the clouds to see what is behind them.', null);
   }
-  if (game.turn <= 2 && !game.met.length && game.coins < costOf(game, 'home')) return say('Tap the arrow to end your turn and collect coins. The clock at the top shows how many turns you have left.', 'end');
+  if (game.turn <= 2 && !game.met.length && game.coins < INFO.home.cost) return say('Tap the arrow to end your turn and collect coins. The clock at the top shows how many turns you have left.', 'end');
   if (!game.met.length) return step('home', `Your goal is at the top: ${game.target.amount} residents. Build homes with high hearts to get there. They grow at once when they are happy.`, 'Look for a high number, and keep homes close together so they can share parks and shops.');
   if (joined > 1 && linked === 1 && game.turn <= 9) return step('road', `${game.towns.find((t) => t.joined && !t.linked)!.name} pays nothing until a road connects it to your capital. Tap Road.`, 'Tap the dots one by one to lay the road out towards that town.');
-  if (!have('park') && game.coins >= costOf(game, 'park') && game.turn <= 6) return step('park', 'Happy homes grow bigger. Tap Park to build one near your homes.', 'Pick one of the 8 tiles around a home. Corners count too.');
+  if (!have('park') && game.coins >= INFO.park.cost && game.turn <= 6) return step('park', 'Happy homes grow bigger. Tap Park to build one near your homes.', 'Pick one of the 8 tiles around a home. Corners count too.');
   if (game.turn <= 7 && game.ideas.length === 1) return say('Tap the light bulb to see ideas. They unlock new buildings, so pick one that suits the land you have.', 'ideas');
-  if (game.turn <= 7) return say('The blue bar under a town fills with residents. When it is full, the town levels up and you pick a reward.', null);
+  if (game.turn <= 7) return say('The blue bar under a town fills with residents. When it is full, the town levels up. Every third level brings a reward you choose.', null);
   save.taught = true;
   store(save);
   hud.teach(null);
@@ -570,6 +613,7 @@ function play(s: State) {
 
 function begin(c: Choices) {
   save.choices = c;
+  morning = save.taught;
   const s = newGame({ ...c, seed: Math.floor(Math.random() * 2 ** 31) });
   play(s);
   store(save);
@@ -577,6 +621,7 @@ function begin(c: Choices) {
 
 function title() {
   playing = false;
+  morning = false;
   busy = false;
   root.querySelector('.back')?.remove();
   game = structuredClone(demo) as unknown as State;
@@ -687,6 +732,6 @@ void Promise.race([ready, wait(1.2)]).finally(() => {
 });
 
 // Lets automated checks read the game without guessing from pixels
-Object.assign(window, { cornerstone: { state: () => game, stage, tapTile, city: () => city(game), play, endTurn, tapCorner, dots: () => overlay.dots, scoutAt: (n: number) => stage.scoutAt(n) } });
+Object.assign(window, { cornerstone: { state: () => game, stage, tapTile, city: () => city(game), play, endTurn, tapCorner, dots: () => overlay.dots, arrows: () => overlay.arrows, scoutAt: (n: number) => stage.scoutAt(n) } });
 
 if ('serviceWorker' in navigator && import.meta.env.PROD) addEventListener('load', () => void navigator.serviceWorker.register('./sw.js').catch(() => undefined));

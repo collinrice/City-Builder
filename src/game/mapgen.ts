@@ -114,6 +114,24 @@ function furnish(tiles: Tile[], size: number, spot: number, random: Random) {
     }
 }
 
+/** Gives a village room for one strong pairing in its first 8 tiles: a flat tile that touches two sites for the same kind of trade. */
+function pairUp(tiles: Tile[], size: number, spot: number, random: Random) {
+  const ring = around(size, spot).filter((j) => tiles[j].feature !== 'wonder');
+  const food = (j: number) => tiles[j].feature === 'soil' || (tiles[j].ground === 'water' && tiles[j].feature !== 'fish');
+  const work = (j: number) => tiles[j].feature === 'ore' || tiles[j].feature === 'forest';
+  const flat = ring.filter((j) => isLand(tiles[j]));
+  const beside = (i: number, ok: (j: number) => boolean) => around(size, i).filter((j) => ring.includes(j) && ok(j));
+  if (flat.some((i) => beside(i, food).length >= 2 || beside(i, work).length >= 2)) return;
+  // Otherwise add what is missing where it takes the least
+  const options = flat.flatMap((i) => ([[food, 'soil'], [work, 'forest']] as const).map(([ok, feature]) => {
+    const have = beside(i, ok).length;
+    const spare = beside(i, (j) => isLand(tiles[j]) && !tiles[j].feature);
+    return { feature, spare, missing: 2 - have, order: 2 - have + random() * 0.9 };
+  })).filter((o) => o.spare.length >= o.missing).sort((a, b) => a.order - b.order);
+  const best = options[0];
+  if (best) for (const j of best.spare.slice(0, best.missing)) tiles[j].feature = best.feature;
+}
+
 export interface Setup { mayor: Mayor; level: Level; map: MapType; seed: number }
 
 export function newGame({ mayor, level, map, seed }: Setup): State {
@@ -124,6 +142,7 @@ export function newGame({ mayor, level, map, seed }: Setup): State {
     const spots = sites(tiles, size, VILLAGES, random);
     if (!spots) continue;
     furnish(tiles, size, spots[0], random);
+    for (const spot of spots) pairUp(tiles, size, spot, random);
 
     // Ruins and natural wonders lie between the villages
     const gap = (i: number) => Math.min(...spots.map((p) => distance(size, i, p)));
@@ -140,9 +159,9 @@ export function newGame({ mayor, level, map, seed }: Setup): State {
 
     const names = [...NAMES].sort(() => random() - 0.5);
     const s: State = {
-      seed, map, level, mayor, size, tiles, turn: 1, clock: CLOCK, done: false, coins: 16, roads: [], scouts: [{ at: spots[0], to: null, steps: STEPS }], ideas: [MAYOR[mayor].idea], gifts: 0, seen: '0'.repeat(size * size),
+      seed, map, level, mayor, size, tiles, turn: 1, clock: CLOCK, done: false, coins: 44, roads: [], scouts: [{ at: spots[0], to: null, steps: STEPS }], ideas: [MAYOR[mayor].idea], gifts: 0, seen: '0'.repeat(size * size),
       target: firstTarget(level), offer: null, picks: [], met: [],
-      towns: spots.map((at, n) => ({ at, name: n ? names[n] : MAYOR[mayor].city, joined: !n, linked: !n, level: 1, perks: [] })),
+      towns: spots.map((at, n) => ({ at, name: n ? names[n] : MAYOR[mayor].city, joined: !n, linked: !n, level: 1, room: 0, perks: [] })),
     };
     spots.forEach((at, n) => {
       Object.assign(tiles[at], { kind: 'hall', feature: null, town: n });

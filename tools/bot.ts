@@ -3,7 +3,7 @@ import { HAPPY, HOMES, IDEA, INFO, needFor, perksFor, type Idea, type Kind, type
 import { newGame } from '../src/game/mapgen';
 import { seeded } from '../src/game/random';
 import {
-  act, around, buildable, canLearn, canPlace, city, costOf, endTurn, happiness, ideaCost, landOf, levelFor, pickPerk, pickTarget, preview, progress, residentsOf, roadToTown, roadsFrom, scoutCost, unlocked, walks,
+  act, around, buildable, canLearn, canPlace, city, earns, endTurn, happiness, ideaCost, landOf, levelFor, pickPerk, pickTarget, preview, progress, residentsOf, roadToTown, roadsFrom, SCOUT_COST, freeRow, openSides, unlocked, walks,
   type Action, type City, type State, type Target,
 } from '../src/game/rules';
 
@@ -27,7 +27,7 @@ const AHEAD = 7;
 function worth(s: State, town: number) {
   const { level } = s.towns[town];
   const need = Math.max(1, needFor(level + 1) - residentsOf(s, town));
-  return 1.6 + Math.min(5, (AHEAD + 12 + (level === 2 ? 14 : 0)) / (need + 2));
+  return 1.6 + Math.min(5, (AHEAD + 12) / (need + 2));
 }
 
 export function gain(s: State, a: Action, k: Taste, c = city(s)): number {
@@ -57,7 +57,7 @@ export function gain(s: State, a: Action, k: Taste, c = city(s)): number {
     let g = 4 * tier;
     const free = s.tiles.flatMap((t, i) => (t.town >= 0 && s.towns[t.town].joined && !t.kind ? [i] : []));
     if (kind) {
-      const price = costOf(s, kind);
+      const price = INFO[kind].cost;
       // Try the new building everywhere, and trust the best few places
       s.ideas.push(a.idea);
       const best = free.filter((i) => canPlace(s, i, kind)).map((i) => gain(s, { do: 'place', at: i, kind }, k, c) - price * 0.8).sort((x, y) => y - x).slice(0, 3);
@@ -67,6 +67,19 @@ export function gain(s: State, a: Action, k: Taste, c = city(s)): number {
       s.tiles.forEach((t, i) => { if (t.kind === 'home' && t.town >= 0 && s.towns[t.town].joined) {
         const h = happiness(s, i); const d = HOMES[levelFor(h, [...s.ideas, a.idea]) - 1].residents - HOMES[levelFor(h, s.ideas) - 1].residents;
         g += d * (worth(s, t.town) * k.people + (goal === 'residents' ? rush : 0)) + 1; } });
+    } else if (IDEA[a.idea].adds) {
+      const read = () => s.tiles.reduce((v, t, i) => {
+        if (!t.kind || t.town < 0 || !s.towns[t.town].joined) return v;
+        if (t.kind !== 'home') return v + earns(s, i) * AHEAD * k.coins;
+        const h = happiness(s, i);
+        return v + h * 1.1 + HOMES[levelFor(h, s.ideas) - 1].residents * worth(s, t.town) * k.people;
+      }, 0);
+      const before = read();
+      s.ideas.push(a.idea);
+      const after = read();
+      s.ideas.pop();
+      // What stands already counts, and some more will follow
+      g += (after - before) * 1.3;
     } else g += s.towns.filter((t, n) => t.joined && !t.linked && !roadToTown(s, n)).length * AHEAD * k.roads;
     return g * k.ideas;
   }
@@ -85,7 +98,7 @@ export function moves(s: State, k: Taste) {
   const c = city(s);
   const out: { a: Action; v: number; p: number }[] = [];
   const add = (a: Action, p: number) => { if (p <= s.coins) out.push({ a, p, v: gain(s, a, k, c) }); };
-  for (const kind of buildable) if (unlocked(s, kind)) { const p = costOf(s, kind); if (p <= s.coins) s.tiles.forEach((_, i) => { if (canPlace(s, i, kind)) add({ do: 'place', at: i, kind }, p); }); }
+  for (const kind of buildable) if (unlocked(s, kind)) { const p = INFO[kind].cost; if (p <= s.coins) s.tiles.forEach((_, i) => { if (canPlace(s, i, kind)) add({ do: 'place', at: i, kind }, p); }); }
   const roads = s.towns.some((t) => t.joined && !t.linked) ? roadsFrom(s) : undefined;
   s.towns.forEach((t, n) => {
     if (!t.joined || t.linked) return;
@@ -93,7 +106,7 @@ export function moves(s: State, k: Taste) {
     if (r && r.price <= s.coins) out.push({ a: { do: 'road', pieces: r.pieces }, v: linkGain(s, n, k, c), p: r.price });
   });
   for (const idea of Object.keys(IDEA) as Idea[]) if (canLearn(s, idea)) add({ do: 'learn', idea }, ideaCost(s, idea));
-  add({ do: 'hire', at: s.towns[0].at }, scoutCost(s));
+  add({ do: 'hire', at: s.towns[0].at }, SCOUT_COST);
   return out;
 }
 
@@ -139,11 +152,24 @@ function choose(s: State, k: Taste) {
   }
 }
 
+/** Claims waiting land on the side that offers most. */
+function claim(s: State) {
+  s.towns.forEach((t, n) => {
+    while (t.joined && t.room > 0) {
+      const value = (j: number) => { const { ground, feature } = s.tiles[j]; return feature === 'ruin' ? 5 : feature === 'wonder' ? 1 : feature ? 2.2 : ground === 'water' ? 1.2 : ground === 'mountain' ? 0.2 : 2; };
+      const side = openSides(s, n).map((x) => [freeRow(s, n, x).reduce((v, j) => v + value(j), 0), x] as const).sort((x, y) => y[0] - x[0])[0][1];
+      if (!act(s, { do: 'grow', town: n, side })) return;
+      choose(s, BASE);
+    }
+  });
+}
+
 export function playTurn(s: State, k: Taste, random: () => number, watch?: (a: Action, options: number) => void) {
   choose(s, k);
   scouting(s);
   for (let n = 0; n < 60; n++) {
     choose(s, k);
+    claim(s);
     // Coins are worth less the more of them lie around
     const { income } = city(s);
     const coin = 0.75 / (1 + Math.max(0, s.coins - income * 1.3) / (income + 5));

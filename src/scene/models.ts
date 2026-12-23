@@ -400,6 +400,114 @@ function hall(mayor: Mayor): Model {
   return { ...k.build(), height: 1.45 };
 }
 
+/** A bigger town hall, from the second milestone on: a dome between two wings. */
+function cityHall(mayor: Mayor): Model {
+  const { color, dark } = MAYOR[mayor];
+  const k = lot('#e4dccb', 0.92);
+  k.add(box(0.84, 0.05, 0.76), '#cfc6b4', { at: [0, LOT, -0.01] });
+  for (const x of [-0.29, 0.29]) {
+    k.add(box(0.24, 0.62, 0.52), '#fbf4e6', { at: [x, LOT + 0.05, -0.08] });
+    k.add(box(0.27, 0.04, 0.55), '#e2d6bf', { at: [x, LOT + 0.67, -0.08] });
+    k.add(gable(0.56, 0.13, 0.26, 0.01), color, { at: [x, LOT + 0.71, -0.08], turn: [0, Math.PI / 2, 0] });
+    for (const y of [0.13, 0.31, 0.49]) for (const d of [-0.055, 0.055]) k.glow(box(0.055, 0.1, 0.014), { at: [x + d, LOT + y, 0.183] });
+  }
+  for (const y of [0.13, 0.31, 0.49]) for (const z of [-0.26, -0.14, -0.02, 0.1]) k.glow(box(0.014, 0.1, 0.055), { at: [0.412, LOT + y, z] });
+  k.add(box(0.36, 0.72, 0.44), '#ffffff', { at: [0, LOT + 0.05, -0.08] });
+  k.add(box(0.42, 0.045, 0.5), '#e2d6bf', { at: [0, LOT + 0.77, -0.08] });
+  k.add(cyl(0.17, 0.18, 0.24, 18), '#fbf4e6', { at: [0, LOT + 0.81, -0.08] });
+  for (let i = 0; i < 8; i++) { const a = (i / 8) * Math.PI * 2; k.glow(box(0.045, 0.12, 0.045), { at: [Math.sin(a) * 0.155, LOT + 0.86, -0.08 + Math.cos(a) * 0.155], turn: [0, a, 0] }); }
+  k.add(cyl(0.2, 0.2, 0.03, 18), '#e2d6bf', { at: [0, LOT + 1.04, -0.08] });
+  k.add(dome(0.185), color, { at: [0, LOT + 1.07, -0.08], scale: [1, 1.15, 1] });
+  k.add(cyl(0.04, 0.05, 0.1, 10), '#ffffff', { at: [0, LOT + 1.26, -0.08] });
+  k.add(cone(0.05, 0.1, 10), '#f5b72e', { at: [0, LOT + 1.36, -0.08] });
+  k.add(cyl(0.008, 0.008, 0.26, 5), '#6d767c', { at: [0, LOT + 1.44, -0.08] });
+  k.add(box(0.18, 0.1, 0.012), color, { at: [0.095, LOT + 1.59, -0.08] });
+  for (const x of [-0.13, -0.045, 0.045, 0.13]) k.add(cyl(0.02, 0.022, 0.42, 8), '#ffffff', { at: [x, LOT + 0.05, 0.2] });
+  k.add(gable(0.14, 0.13, 0.38, 0.006), color, { at: [0, LOT + 0.47, 0.19], turn: [0, Math.PI / 2, 0] });
+  k.add(box(0.36, 0.03, 0.14), '#e2d6bf', { at: [0, LOT + 0.05, 0.25] });
+  k.add(box(0.12, 0.22, 0.014), dark, { at: [0, LOT + 0.05, 0.147] });
+  for (const x of [-0.33, 0.33]) tree(k, x, 0.34, 0.8);
+  return { ...k.build(), height: 1.7 };
+}
+
+/** The landmark of a great city: a stepped tower with clocks and a golden top. */
+function landmark(mayor: Mayor): Model {
+  const { color, dark } = MAYOR[mayor];
+  const k = lot('#e4dccb', 0.92);
+  k.add(box(0.84, 0.06, 0.84), '#cfc6b4', { at: [0, LOT, 0] });
+  let y = LOT + 0.06;
+  for (const [w, h, floors] of [[0.74, 0.46, 3], [0.54, 0.74, 5], [0.36, 0.56, 4]] as const) {
+    k.add(box(w, h, w), '#fbf4e6', { at: [0, y, 0] });
+    for (const side of [-1, 1]) for (const [x, z] of [[side * (w / 2 - 0.03), w / 2], [w / 2, side * (w / 2 - 0.03)]]) k.add(box(0.06, h, 0.06), '#ffffff', { at: [x, y, z] });
+    const n = Math.round(w / 0.14);
+    for (let f = 0; f < floors; f++) for (let i = 0; i < n; i++) {
+      const a = ((i + 0.5) / n - 0.5) * (w - 0.14);
+      const at = y + 0.04 + (f * (h - 0.04)) / floors;
+      k.glow(box(0.05, 0.09, 0.014), { at: [a, at, w / 2 + 0.002] });
+      k.glow(box(0.014, 0.09, 0.05), { at: [w / 2 + 0.002, at, a] });
+    }
+    y += h;
+    k.add(box(w + 0.05, 0.045, w + 0.05), color, { at: [0, y, 0] });
+    y += 0.045;
+  }
+  k.add(box(0.27, 0.27, 0.27), '#ffffff', { at: [0, y, 0] });
+  k.glow(cyl(0.09, 0.09, 0.014, 18), { at: [0, y + 0.13, 0.137], turn: [Math.PI / 2, 0, 0] });
+  k.glow(cyl(0.09, 0.09, 0.014, 18), { at: [0.137, y + 0.13, 0], turn: [0, 0, -Math.PI / 2] });
+  k.add(box(0.31, 0.035, 0.31), '#e2d6bf', { at: [0, y + 0.27, 0] });
+  k.add(cone(0.21, 0.34, 4), color, { at: [0, y + 0.305, 0], turn: [0, Math.PI / 4, 0] });
+  k.add(ball(0.045), '#f5b72e', { at: [0, y + 0.66, 0] });
+  k.add(cyl(0.008, 0.008, 0.22, 5), '#6d767c', { at: [0, y + 0.68, 0] });
+  k.add(box(0.2, 0.11, 0.012), color, { at: [0.105, y + 0.8, 0] });
+  k.add(box(0.16, 0.24, 0.02), dark, { at: [0, LOT + 0.06, 0.372] });
+  k.add(box(0.3, 0.03, 0.12), color, { at: [0, LOT + 0.32, 0.42] });
+  return { ...k.build(), height: 2.85 };
+}
+
+/** Pictures for the ideas page. */
+function stall(): Model {
+  const k = lot('#d9c7a2');
+  k.add(box(0.66, 0.2, 0.36), '#a9713f', { at: [0, LOT, 0] });
+  for (const [x, c] of [[-0.21, '#e2503f'], [0, '#f5b72e'], [0.21, '#6fbe4e']] as const) for (const z of [-0.09, 0.02, 0.12]) for (const d of [-0.05, 0.05]) k.add(ball(0.05), c, { at: [x + d, LOT + 0.22, z] });
+  for (const x of [-0.31, 0.31]) for (const z of [-0.16, 0.16]) k.add(cyl(0.016, 0.016, 0.62, 6), '#83593f', { at: [x, LOT, z] });
+  for (let i = 0; i < 6; i++) k.add(box(0.12, 0.03, 0.5), i % 2 ? '#ffffff' : '#58a84c', { at: [-0.3 + i * 0.12, LOT + 0.62, 0] });
+  return { ...k.build(), height: 0.7 };
+}
+function turbine(): Model {
+  const k = lot('#8fd06c');
+  k.add(cyl(0.022, 0.045, 0.95, 10), '#ffffff', { at: [0, LOT, 0] });
+  k.add(box(0.07, 0.07, 0.16, 0.02), '#e3ebef', { at: [0, LOT + 0.93, 0.02] });
+  for (let i = 0; i < 3; i++) { const a = (i / 3) * Math.PI * 2 + 0.3; k.add(box(0.06, 0.46, 0.014), '#ffffff', { at: [Math.sin(a) * -0.03, LOT + 0.965, 0.11], turn: [0, 0, a] }); }
+  k.add(ball(0.04), '#58b64c', { at: [0, LOT + 0.965, 0.12] });
+  tree(k, -0.28, 0.24, 1.1);
+  tree(k, 0.28, -0.2, 1.2);
+  tree(k, 0.26, 0.28, 0.8);
+  return { ...k.build(), height: 1.3 };
+}
+function boardwalk(): Model {
+  const k = new Kit();
+  k.add(slab(0.94, 0.1, 0.1, 0.012), '#3f9fd6', { at: [0, -0.06, 0] });
+  for (let i = 0; i < 9; i++) k.add(box(0.095, 0.03, 0.42), i % 2 ? '#c99257' : '#b88149', { at: [-0.42 + i * 0.105, 0.14, 0] });
+  for (const x of [-0.4, 0, 0.4]) for (const z of [-0.18, 0.18]) k.add(cyl(0.025, 0.025, 0.16, 6), '#83593f', { at: [x, 0, z] });
+  for (const x of [-0.34, 0.34]) { k.add(cyl(0.012, 0.012, 0.42, 6), '#37414d', { at: [x, 0.17, -0.17] }); k.glow(ball(0.045), { at: [x, 0.61, -0.17] }); }
+  k.add(cyl(0.012, 0.012, 0.34, 6), '#ffffff', { at: [0.02, 0.17, 0.02] });
+  k.add(cone(0.2, 0.12, 8), '#e2503f', { at: [0.02, 0.47, 0.02] });
+  k.add(cyl(0.07, 0.07, 0.02, 10), '#ffffff', { at: [0.02, 0.3, 0.02] });
+  return { ...k.build(), height: 0.65 };
+}
+function fair(): Model {
+  const k = lot('#8fd06c');
+  const y = LOT + 0.56;
+  for (const x of [-0.16, 0.16]) k.add(box(0.03, 0.62, 0.05), '#e9eef1', { at: [x, LOT, 0], turn: [0, 0, x > 0 ? 0.27 : -0.27] });
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    k.add(box(0.225, 0.025, 0.03), '#e2503f', { at: [Math.cos(a) * 0.41, y + Math.sin(a) * 0.41 - 0.012, 0], turn: [0, 0, a + Math.PI / 2] });
+    if (i % 2) k.add(box(0.1, 0.09, 0.1, 0.015), ['#f5b72e', '#2a7de1', '#58b64c'][(i >> 1) % 3], { at: [Math.cos(a) * 0.41, y + Math.sin(a) * 0.41 - 0.1, 0] });
+    else k.add(box(0.41, 0.012, 0.012), '#ffffff', { at: [Math.cos(a) * 0.205, y + Math.sin(a) * 0.205, 0], turn: [0, 0, a] });
+  }
+  k.add(cyl(0.05, 0.05, 0.1, 12), '#f5b72e', { at: [0, y, -0.05], turn: [Math.PI / 2, 0, 0] });
+  return { ...k.build(), height: 1.1 };
+}
+
 /** The center of a small town: a chapel with a bell tower and a well. Villages that are not yours yet are plain. */
 function chapel(color: string, dark: string): Model {
   const k = lot('#ddd3bf', 0.9);
@@ -466,15 +574,18 @@ function roadPiece(): Model {
   return { ...k.build(), height: 0.5 };
 }
 
-const makers: Partial<Record<string, () => Model>> = { road: roadPiece, park, farm, market, lumber, mine, factory, harbor, school, theater, bridge };
+const makers: Partial<Record<string, () => Model>> = { road: roadPiece, park, farm, market, lumber, mine, factory, harbor, school, theater, bridge, stall, turbine, boardwalk, fair };
+/** Everything around a town center is a little smaller, so that the center stands out. */
+const SIZE_OF: Record<string, number> = { shop: 0.86, market: 0.86, lumber: 0.9, mine: 0.9, factory: 0.86, school: 0.86, theater: 0.86, harbor: 0.9, park: 0.92, farm: 0.94, oldhall: 0.86, hall: 1.04, cityhall: 1.04, landmark: 1.04 };
 const HOMES = [cottage, townhouse, apartments, tower];
 const cache = new Map<string, Model>();
 
 /** Which look a building has. Homes, shops and town centers change as they do better. */
 export function lookOf(kind: Kind, o: { level?: number; variant?: number; mayor?: Mayor; earns?: number; town?: 'capital' | 'mine' | 'free' } = {}): string {
   if (kind === 'home') return `home${o.level ?? 1}-${(o.variant ?? 0) % ((o.level ?? 1) === 1 ? 4 : 3)}`;
-  if (kind === 'shop') return `shop-${(o.earns ?? 0) >= 4 ? 2 : 1}`;
-  if (kind === 'hall') return o.town === 'free' ? 'chapel-free' : `${o.town === 'mine' && (o.level ?? 1) < 3 ? 'chapel' : 'hall'}-${o.mayor}`;
+  if (kind === 'shop') return `shop-${(o.earns ?? 0) >= 6 ? 2 : 1}`;
+  // Town centers grow with every milestone. The capital starts one step ahead.
+  if (kind === 'hall') return o.town === 'free' ? 'chapel-free' : `${(o.level ?? 1) >= 9 ? 'landmark' : (o.level ?? 1) >= 6 ? 'cityhall' : (o.level ?? 1) >= 3 ? 'hall' : o.town === 'capital' ? 'oldhall' : 'chapel'}-${o.mayor}`;
   return kind;
 }
 
@@ -484,10 +595,18 @@ export function model(look: string): Model {
   const [name, arg] = look.split('-');
   if (name.startsWith('home')) m = HOMES[Number(name[4]) - 1](Number(arg));
   else if (name === 'shop') m = shop(Number(arg));
-  else if (name === 'hall') m = hall(arg as Mayor);
+  else if (name === 'hall' || name === 'oldhall') m = hall(arg as Mayor);
+  else if (name === 'cityhall') m = cityHall(arg as Mayor);
+  else if (name === 'landmark') m = landmark(arg as Mayor);
   else if (name === 'scout' || name === 'boat') m = scout(MAYOR[arg as Mayor].color, MAYOR[arg as Mayor].dark, name === 'boat');
   else if (name === 'chapel') m = arg === 'free' ? chapel('#a58f7a', '#6f5f50') : chapel(MAYOR[arg as Mayor].color, MAYOR[arg as Mayor].dark);
   else m = makers[name]!();
+  const size = SIZE_OF[name] ?? (name.startsWith('home') ? 0.86 : 1);
+  if (size !== 1) {
+    m.body.scale(size, size, size);
+    m.windows?.scale(size, size, size);
+    m = { ...m, height: m.height * size, smoke: m.smoke?.map(([x, y, z]) => [x * size, y * size, z * size]) };
+  }
   cache.set(look, m);
   return m;
 }

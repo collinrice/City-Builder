@@ -3,6 +3,8 @@ import { LEVELS, MAPS, MAYORS, WIN, type Level } from '../src/game/content';
 import { city, starsOf } from '../src/game/rules';
 import { TASTES, playGame } from './bot';
 
+/** Change it to try other maps than the ones the goals were tuned on. */
+const SEED = Number(process.env.SEED ?? 4000);
 const G = Number(process.argv.at(-1)) || 24;
 const pick = <T extends string>(all: readonly T[]) => { const some = all.filter((x) => process.argv.includes(x)); return some.length ? some : all; };
 const mid = (v: number[]) => [...v].sort((a, b) => a - b);
@@ -20,7 +22,7 @@ for (const level of pick(LEVELS) as readonly Level[]) for (const style of pick(O
     const map = MAPS[(g >> 2) % 4];
     let since = 0;
     let count = 0;
-    const s = playGame({ mayor, level, map, seed: 4000 + g }, TASTES[style], (n) => {
+    const s = playGame({ mayor, level, map, seed: SEED + g }, TASTES[style], (n) => {
       const c = city(n);
       (turns[n.turn] ??= []).push([n.coins, c.towns, c.linked, c.level, c.residents, c.income, n.clock, n.ideas.length, c.happy]);
       for (; count < n.met.length; count++) { const t = n.met[count]; const r = (goals[`${t.goal} ${t.stars}`] ??= [0, 0, 0]); r[0]++; r[2] += n.turn - since; since = n.turn; }
