@@ -5,7 +5,7 @@ import { describe, explainPlace } from './game/explain';
 import { newGame } from './game/mapgen';
 import { seeded } from './game/random';
 import {
-  CLEAR_COST, FILL_COST, HALL_COINS, RUIN_COINS, act, allowed, canClear, canFill, canPlace, city, costOf, earns, nextTurn, preview, residentsAt, score, settle,
+  CLEAR_COST, FILL_COST, HALL_COINS, RUIN_COINS, act, canClear, canFill, canPlace, city, costOf, earns, nextTurn, preview, residentsAt, score, settle,
   type Outcome, type State,
 } from './game/rules';
 import { load, store, type Choices } from './game/save';
@@ -23,6 +23,8 @@ const save = load();
 const mapCanvas = el<HTMLCanvasElement>('canvas.map');
 const labelCanvas = el<HTMLCanvasElement>('canvas.labels');
 root.append(mapCanvas, labelCanvas);
+const edge = el('div.edge', { 'aria-hidden': 'true' });
+document.body.append(edge);
 
 const stage = new Stage(mapCanvas);
 const overlay = new Overlay(labelCanvas, stage);
@@ -56,7 +58,7 @@ const hud = new Hud(root, picture, {
 function layout() {
   const { top, bottom } = playing ? hud.insets() : { top: 0, bottom: 0 };
   stage.setInsets(top, bottom);
-  if (at !== null) stage.ensure(at);
+  if (playing && at !== null) stage.ensure(at, hud.cover());
 }
 
 function resize() {
@@ -71,6 +73,8 @@ function open(node: HTMLElement | null) {
   panel = node;
   if (node) root.append(node);
   root.classList.toggle('covered', !!node);
+  // The phone colors its status bar to match
+  edge.dataset.on = node?.classList.contains('ideas') ? 'ideas' : node?.classList.contains('start') ? 'start' : playing ? 'play' : 'sky';
 }
 
 // --- Drawing the current choice ---------------------------------------------------------------
@@ -147,7 +151,7 @@ function showTile(i: number, marks: Map<number, Mark>) {
   const actions = [];
   if (canFill(game, 0, i)) actions.push({ label: t.ground === 'water' ? 'Fill in' : 'Level the ground', price: FILL_COST, ok: coins >= FILL_COST, run: () => work('fill', i) });
   if (canClear(game, 0, i)) actions.push({ label: 'Tear down', price: CLEAR_COST, ok: coins >= CLEAR_COST, run: () => work('clear', i) });
-  hud.tile(describe(game, i), owner, actions);
+  hud.tile(describe(game, i), t.kind, owner, actions);
 }
 
 function drop() {
@@ -183,7 +187,7 @@ function tapTile(i: number | null) {
   at = i;
   stage.hop(i, 1.3);
   refresh();
-  stage.ensure(i);
+  if (at !== null) stage.ensure(at, hud.cover());
 }
 
 function show(o: Outcome, from: number) {
@@ -236,25 +240,26 @@ function openIdeas() {
   kind = null;
   at = null;
   refresh();
-  const draw = () => {
-    const p = ideasPanel(game.players[0], picture, (idea: Idea) => {
-      if (!allowed(game, 0, { do: 'learn', idea })) return;
-      act(game, 0, { do: 'learn', idea });
-      tap();
-      store(save);
-      open(null);
-      refresh();
-      learned(idea);
-    }, () => open(null));
-    dress(p, game.players[0].mayor);
-    open(p);
-  };
-  draw();
+  let fresh: Idea | null = null;
+  const p = ideasPanel(game.players[0], picture, (idea: Idea) => {
+    if (fresh || !act(game, 0, { do: 'learn', idea })) return false;
+    fresh = idea;
+    tap();
+    store(save);
+    return true;
+  }, () => {
+    if (panel !== p) return;
+    open(null);
+    refresh();
+    if (fresh) learned(fresh);
+  });
+  dress(p, game.players[0].mayor);
+  open(p);
 }
 
 function learned(idea: Idea) {
   const k = (Object.keys(INFO) as Kind[]).find((x) => INFO[x].idea === idea);
-  hud.toast(k ? `You can now build the ${INFO[k].name}.` : idea === 'engineering' ? 'Tap water or a mountain you own to turn it into land.' : 'Your happiest homes will grow taller.');
+  hud.toast(k ? `You can now build the ${INFO[k].name}.` : idea === 'engineering' ? 'Tap open water or a bare mountain you own to turn it into flat ground.' : idea === 'masonry' ? 'Townhouses with 5 happiness can now grow into apartment blocks.' : 'Apartment blocks with 9 happiness can now grow into towers.');
   if (k) {
     kind = k;
     refresh();
@@ -311,8 +316,8 @@ async function endTurn() {
   if (game.done) return finish();
   stage.setTime(game.turn, TURNS);
   refresh();
-  if (game.turn === TURNS) hud.toast('This is the last turn. Spend everything you can.', 3.4);
-  else if (game.turn === TURNS - 4) hud.toast('Five turns left. New homes still have time to grow.', 3.4);
+  if (game.turn === TURNS) hud.toast('This is the last turn. Coins are worth nothing after it, so spend them.', 3.4);
+  else if (game.turn === TURNS - 4) hud.toast('5 turns left. New homes still have time to grow.', 3.4);
 }
 
 function finish() {
@@ -324,13 +329,14 @@ function finish() {
   if (won) save.wins++;
   save.taught = true;
   save.game = null;
+  playing = false;
   store(save);
   // Clear the sky, so the whole map can be admired
   game.players[0].seen = '1'.repeat(game.tiles.length);
   met = new Set(game.players.map((_, i) => i));
   stage.sync(game);
   hud.show(false);
-  playing = false;
+  open(null);
   stage.setInsets(0, root.clientHeight * 0.6);
   const hallAt = game.tiles.findIndex((t) => t.owner === 0 && t.kind === 'hall');
   stage.look(hallAt, 0);
@@ -370,16 +376,16 @@ function teach() {
   const step = (k: 'home' | 'park', first: string, second: string) => {
     if (kind !== k) say(first, k);
     else if (at === null) say(second, null);
-    else say('Tap Build, or tap the same tile again.', 'build');
+    else say('Tap Build to confirm, or tap another tile to compare.', 'build');
   };
   const { coins } = game.players[0];
-  if (!mine('home')) return step('home', 'Welcome, Mayor. Start with a home: tap it below.', 'The hearts show how happy a home would be on each tile. Pick a high number.');
-  if (!mine('park') && coins >= costOf(game, 0, 'park') && game.turn < 3) return step('park', 'Happy homes grow bigger. Build a park next to yours.', 'Tap a tile next to your home. The number is the happiness it adds.');
-  if (game.turn === 1) return say('End your turn to collect coins. Your home will grow if it is happy.', 'end');
-  if (game.turn <= 3 && game.players[0].ideas.length === 1) return say('Ideas unlock new buildings. Save up and learn one that suits the land around you.', 'ideas');
-  if (game.turn <= 5) return say('Every building claims the free tiles beside it. Reach good land before your rivals do.', null);
-  if (game.turn <= 7) return say('Shops earn a coin for each home next to them, so build them where homes meet.', null);
-  if (game.turn === 8) return say(`After ${TURNS} turns the city with the most points wins. Tap the menu to see what earns points.`, null);
+  if (!mine('home')) return step('home', 'Welcome, Mayor! Tap Home below to build your first home.', 'Tap a tile to try it out. The heart shows how happy a home would be there, so look for a high number.');
+  if (!mine('park') && coins >= costOf(game, 0, 'park') && game.turn < 3) return step('park', 'Happy homes grow bigger. Tap Park to build one near your home.', 'Pick one of the 8 tiles around your home. Corners count too.');
+  if (game.turn === 1) return say('Tap the arrow to end your turn. You collect coins, and happy homes grow.', 'end');
+  if (game.turn <= 3 && game.players[0].ideas.length === 1) return say('Tap the light bulb to see ideas. They unlock new buildings, so pick one that suits the land around you.', 'ideas');
+  if (game.turn <= 5) return say('A new building claims the free tiles on its 4 sides. Build outward to reach good land before your rivals.', null);
+  if (game.turn <= 7) return say('A shop earns 1 coin for each home in the 8 tiles around it, so put it in the middle of your homes.', null);
+  if (game.turn === 8) return say(`The city with the most points after ${TURNS} turns wins. How to play, in the menu, lists what scores points.`, null);
   save.taught = true;
   store(save);
   hud.teach(null);
@@ -496,6 +502,20 @@ mapCanvas.addEventListener('wheel', (e) => { e.preventDefault(); stage.pinch(Mat
 // Safari's own pinch zoom would fight the map
 for (const type of ['gesturestart', 'gesturechange', 'dblclick']) document.addEventListener(type, (e) => e.preventDefault(), { passive: false });
 document.addEventListener('touchmove', (e) => { if (!(e.target as Element).closest?.('.scroll, .setup, .cards')) e.preventDefault(); }, { passive: false });
+
+/**
+ * An app that was added to the Home Screen while its status bar was see-through gets a page that is
+ * too short on iOS 26, by exactly the height of that bar. Asking for the whole screen fixes it.
+ */
+function fillScreen() {
+  const probe = el('div', { style: 'position:absolute;visibility:hidden;padding-top:env(safe-area-inset-top)' });
+  document.body.append(probe);
+  const bar = probe.offsetHeight;
+  probe.remove();
+  const installed = matchMedia('(display-mode: standalone)').matches || (navigator as { standalone?: boolean }).standalone;
+  if (installed && bar > 0 && Math.abs(screen.height - innerHeight - bar) < 3) document.documentElement.style.setProperty('--full', `${screen.height}px`);
+}
+fillScreen();
 
 addEventListener('resize', resize);
 document.addEventListener('visibilitychange', () => {

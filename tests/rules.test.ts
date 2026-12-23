@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { STYLE, playTurn } from '../src/game/ai';
-import { HOMES, IDEA, IDEAS, INFO, KINDS, LEVELS, MAPS, MAYOR, MAYORS, TURNS, type Kind } from '../src/game/content';
+import { HOMES, IDEA, IDEAS, INFO, KINDS, LEVELS, MAPS, MAYOR, MAYORS, TILES, TURNS, type Kind } from '../src/game/content';
 import { explainPlace } from '../src/game/explain';
 import { SIZES, newGame } from '../src/game/mapgen';
 import { seeded } from '../src/game/random';
@@ -58,6 +58,44 @@ describe('what the rules say', () => {
     for (const k of ['lighthouse', 'conservatory'] as const) {
       put(f, NEAR[4], k);
       expect(said(k)).toContain(earns(f, NEAR[4]));
+    }
+  });
+
+  it('texts name exactly the tiles that are claimed or affected', () => {
+    const far = (i: number) => Math.max(Math.abs((i % 7) - 3), Math.abs(Math.floor(i / 7) - 3));
+    for (const kind of KINDS) {
+      const { claims, reach, rule } = INFO[kind];
+      const wild = meadow();
+      wild.tiles.forEach((t, i) => { if (i !== MID) t.owner = -1; });
+      if (kind !== 'hall') expect(preview(wild, 0, MID, kind).claims.length, `${kind} claims`).toBe(TILES[claims]);
+      // Put every other thing at every distance, and see how far away anything still changes
+      let seen = 0;
+      const others: ((t: Tile) => void)[] = [
+        ...KINDS.map((k) => (t: Tile) => { t.kind = k; t.level = k === 'home' ? 1 : 0; }),
+        ...(['fish', 'wonder', 'forest'] as const).map((f) => (t: Tile) => { t.feature = f; }), (t: Tile) => { t.ground = 'water'; },
+      ];
+      for (const change of others) for (const i of [MID + 1, MID + 2, MID + 3, MID + 8, MID + 16, MID + 24]) {
+        const s = meadow();
+        put(s, MID, kind);
+        change(s.tiles[i]);
+        if (change === others.at(-2)) change(s.tiles[around(7, i).find((j) => far(j) === far(i))!]);
+        const both = [earns(s, MID), happiness(s, MID), earns(s, i), happiness(s, i)];
+        const alone = structuredClone(s);
+        Object.assign(alone.tiles[i], { kind: null, level: 0, feature: null, ground: 'grass' });
+        if (change === others.at(-2)) alone.tiles.forEach((t) => (t.feature = null));
+        const without = structuredClone(s);
+        Object.assign(without.tiles[MID], { kind: null, level: 0 });
+        const mine = kind === 'home' ? happiness(alone, MID) !== both[1] : earns(alone, MID) !== both[0];
+        const other = s.tiles[i].kind === 'home' ? happiness(without, i) !== both[3] : !!s.tiles[i].kind && earns(without, i) !== both[2];
+        // A power plant two tiles from a shop is the plant's reach, not the shop's
+        const longer = s.tiles[i].kind && INFO[s.tiles[i].kind!].reach > reach;
+        if ((mine || other) && !longer) seen = Math.max(seen, far(i));
+      }
+      if (reach) expect(rule, kind).toContain(`${TILES[reach]} tiles`);
+      // Farms and the like do nothing by themselves; the buildings that count them say so
+      if (reach) expect(seen, `${kind} reach`).toBe(reach);
+      if (claims && kind !== 'outpost' && kind !== 'lighthouse') expect(rule, kind).toMatch(/Claims all/);
+      if (claims) expect(rule, kind).toContain(claims === 1 ? '8 tiles' : '24');
     }
   });
 

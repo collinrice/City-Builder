@@ -113,7 +113,7 @@ export function happiness(s: State, i: number, owner = s.tiles[i].owner, why?: R
       case 'power': add('Power plants', -2); break;
     }
   }
-  if (water) add('Beside water', 1);
+  if (water) add('Near water', 1);
   let school = false;
   let theater = false;
   let conservatory = false;
@@ -150,24 +150,24 @@ export function earns(s: State, i: number, why?: Reason[]): number {
   };
   switch (kind) {
     case 'hall': add('City Hall', HALL_COINS); break;
-    case 'shop': add('Homes next to it', near(1, (t) => (t.kind === 'home' ? 1 : 0))); break;
+    case 'shop': add('Homes around it', near(1, (t) => (t.kind === 'home' ? 1 : 0))); break;
     case 'farm': add('Crops', 2); break;
-    case 'market': add('Stalls', 1); add('Farms and harbors next to it', near(1, (t) => (t.kind === 'farm' || t.kind === 'harbor' ? 1 : 0))); break;
-    case 'station': add('Homes within 2 tiles', near(2, (t) => (t.kind === 'home' ? 1 : 0))); break;
+    case 'market': add('Stalls', 1); add('Farms and harbors around it', near(1, (t) => (t.kind === 'farm' || t.kind === 'harbor' ? 1 : 0))); break;
+    case 'station': add('Homes up to 2 away', near(2, (t) => (t.kind === 'home' ? 1 : 0))); break;
     case 'lumber': {
       add('Lumber', 1);
       let trees = 0;
       for (const j of around(s.size, i)) if (s.tiles[j].feature === 'forest') trees++;
-      add('Forests next to it', trees >> 1);
+      add('Forests around it', trees >> 1);
       break;
     }
     case 'mine': add('Ore', 3); break;
-    case 'factory': add('Mines and lumber camps next to it', near(1, (t) => (t.kind === 'mine' || t.kind === 'lumber' ? 2 : 0))); break;
+    case 'factory': add('Mines and lumber camps around it', near(1, (t) => (t.kind === 'mine' || t.kind === 'lumber' ? 2 : 0))); break;
     case 'harbor': {
       add('Trade', 1);
       let fish = 0;
       for (const j of around(s.size, i)) if (s.tiles[j].feature === 'fish') fish++;
-      add('Fish next to it', fish);
+      add('Fish around it', fish);
       break;
     }
     case 'hotel': {
@@ -177,8 +177,8 @@ export function earns(s: State, i: number, why?: Reason[]): number {
         if (s.tiles[j].ground === 'water') water = true;
         if (s.tiles[j].feature === 'wonder') wonder = true;
       }
-      add('Parks next to it', near(1, (t) => (t.kind === 'park' ? 1 : 0)));
-      if (water) add('Beside water', 2);
+      add('Parks around it', near(1, (t) => (t.kind === 'park' ? 1 : 0)));
+      if (water) add('Near water', 2);
       if (wonder) add('Natural wonder', 3);
       break;
     }
@@ -187,10 +187,10 @@ export function earns(s: State, i: number, why?: Reason[]): number {
     case 'bazaar': {
       const kinds = new Set<Kind>();
       near(2, (t) => (kinds.add(t.kind!), 0));
-      add('Different buildings within 2 tiles', kinds.size);
+      add('Kinds of building up to 2 away', kinds.size);
       break;
     }
-    case 'foundry': add('Industry within 2 tiles', near(2, (t) => (t.kind === 'mine' || t.kind === 'lumber' || t.kind === 'factory' ? 2 : 0))); break;
+    case 'foundry': add('Industry up to 2 away', near(2, (t) => (t.kind === 'mine' || t.kind === 'lumber' || t.kind === 'factory' ? 2 : 0))); break;
   }
   if ((kind === 'shop' || kind === 'market' || kind === 'factory') && has(s, i, owner, 'power', 2)) add('Electric power', 1);
   return total;

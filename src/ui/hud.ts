@@ -1,11 +1,16 @@
-/** Everything around the map while playing: numbers on top, the build bar below. */
-import { IDEAS, INFO, MAYOR, TURNS, type Kind } from '../game/content';
+/** Everything around the map while playing: numbers on top, the build bar below, and what is picked floating in between. */
+import { IDEAS, INFO, MAYOR, TURNS, type Kind, type Site } from '../game/content';
 import type { About } from '../game/explain';
 import { canLearn, canPlace, catalog, city, costOf, ideaCost, score, unlocked, type State } from '../game/rules';
 import { el, icon, plural, replay, rich, signed } from './dom';
 import { dress, lookFor, type Pictures } from './panels';
+import { reaches } from './reach';
 
 export interface Handlers { pick: (k: Kind) => void; build: () => void; ideas: () => void; end: () => void; menu: () => void; dismiss: () => void }
+
+const NOWHERE: Record<Site, string> = {
+  land: 'You have no free land for it.', shore: 'You have no free tile for it.', soil: 'You own no free fertile soil yet.', forest: 'You own no forest yet.', ore: 'You own no free ore yet.', water: 'You own no open water yet.',
+};
 
 export class Hud {
   private coins = el('b.count');
@@ -13,7 +18,10 @@ export class Hud {
   private people = el('b.count');
   private turn = el('div.turn');
   private ranks = el('div.ranks');
+  private bar: HTMLElement;
+  private under: HTMLElement;
   private top: HTMLElement;
+  private low: HTMLElement;
   private detail = el('div.detail');
   private cards = el('div.cards', { role: 'group', 'aria-label': 'Buildings' });
   private ideasButton: HTMLButtonElement;
@@ -27,27 +35,34 @@ export class Hud {
   private cardsKey = '';
 
   constructor(private root: HTMLElement, private picture: Pictures, private on: Handlers, private resized: () => void) {
-    this.top = el('header.hud', {},
-      el('div.row', {},
-        el('div.stat', { title: 'Coins' }, icon('coin'), this.coins, this.income),
-        el('div.stat', { title: 'Residents' }, icon('people'), this.people),
-        this.turn,
-        el('button.round', { onclick: on.menu, ariaLabel: 'Menu' }, icon('menu'))),
-      this.ranks);
-    this.ideasButton = el('button.wide.ideas-button', { onclick: on.ideas }, icon('idea'), 'Ideas');
-    this.endButton = el('button.wide.primary.end-button', { onclick: on.end }, 'End turn');
-    this.dock = el('footer.dock', {}, this.tip, this.detail, this.cards, el('div.actions', {}, this.ideasButton, this.endButton));
-    root.append(this.top, this.dock, this.toastBox);
+    this.bar = el('div.row', {},
+      el('div.stat', { title: 'Coins' }, icon('coin'), this.coins, this.income),
+      el('div.stat', { title: 'Residents' }, icon('people'), this.people),
+      this.turn,
+      el('button.round', { onclick: on.menu, ariaLabel: 'Menu' }, icon('menu')));
+    this.under = el('div.under', {}, this.ranks, this.tip, this.toastBox);
+    this.top = el('header.hud', {}, this.bar, this.under);
+    this.ideasButton = el('button.ideas-button', { onclick: on.ideas, ariaLabel: 'Ideas' }, icon('idea'));
+    this.endButton = el('button.end-button', { onclick: on.end });
+    this.dock = el('footer.dock', {}, this.cards);
+    this.low = el('div.low', {}, el('div.float', {}, this.detail, el('div.side', {}, this.ideasButton, this.endButton)), this.dock);
+    root.append(this.top, this.low);
   }
 
   show(visible: boolean) {
     this.top.classList.toggle('away', !visible);
-    this.dock.classList.toggle('away', !visible);
+    this.low.classList.toggle('away', !visible);
     if (!visible) this.toastBox.classList.remove('on');
   }
 
+  /** The strips that always cover the map. */
   insets() {
-    return { top: this.top.offsetHeight, bottom: this.dock.offsetHeight };
+    return { top: this.bar.offsetHeight, bottom: this.dock.offsetHeight };
+  }
+
+  /** What floats over the map right now, beyond those strips. */
+  cover() {
+    return { top: this.under.offsetHeight, bottom: this.detail.childElementCount ? this.detail.offsetHeight + 12 : 0 };
   }
 
   /** Counts coins up or down instead of jumping. */
@@ -73,7 +88,12 @@ export class Hud {
     this.endButton.disabled = o.busy;
     this.ideasButton.disabled = o.busy;
     this.ideasButton.classList.toggle('rich', IDEAS.some((i) => canLearn(me, i) && ideaCost(me, i) <= me.coins));
-    this.endButton.textContent = o.busy ? 'Rivals are building' : s.turn === TURNS ? 'Finish the game' : 'End turn';
+    const end = o.busy ? 'Rivals are building' : s.turn === TURNS ? 'Finish the game' : 'End turn';
+    if (this.endButton.ariaLabel !== end) {
+      this.endButton.ariaLabel = end;
+      this.endButton.replaceChildren(icon(o.busy ? 'wait' : s.turn === TURNS ? 'check' : 'next'));
+      this.endButton.classList.toggle('busy', o.busy);
+    }
     this.drawCards(s, o.kind, o.at);
   }
 
@@ -101,7 +121,8 @@ export class Hud {
     }
   }
 
-  private setDetail(...nodes: Node[]) {
+  private setDetail(...all: (Node | null)[]) {
+    const nodes = all.filter((n) => n !== null);
     const before = this.detail.childElementCount;
     this.detail.replaceChildren(...nodes);
     this.detail.classList.toggle('on', nodes.length > 0);
@@ -119,8 +140,8 @@ export class Hud {
 
   /** A building is picked, but no tile yet. */
   building(kind: Kind, spots: number, short: number) {
-    const hint = short > 0 ? `You need ${plural(short, 'more coin', 'more coins')}.` : spots ? '' : INFO[kind].site === 'land' ? 'You have no free land for it.' : 'You own no tile that suits it yet.';
-    this.setDetail(this.head(INFO[kind].name), el('p', {}, ...rich(INFO[kind].rule), hint ? el('span.warn', {}, ` ${hint}`) : ''));
+    const hint = short > 0 ? `You need ${plural(short, 'more coin', 'more coins')}.` : spots ? '' : NOWHERE[INFO[kind].site];
+    this.setDetail(this.head(INFO[kind].name), el('p', {}, ...rich(INFO[kind].rule), hint ? el('span.warn', {}, ` ${hint}`) : ''), reaches(kind));
   }
 
   /** A building is hovering over a tile. */
@@ -130,7 +151,7 @@ export class Hud {
   }
 
   /** A tile on its own. */
-  tile(a: About, owner: string | null, actions: { label: string; price: number; run: () => void; ok: boolean }[]) {
+  tile(a: About, kind: Kind | null, owner: string | null, actions: { label: string; price: number; run: () => void; ok: boolean }[]) {
     const facts = el('div.facts', {},
       a.residents !== undefined ? el('span', {}, icon('people'), String(a.residents)) : null,
       a.happy !== undefined ? el('span', {}, icon('heart'), String(a.happy)) : null,
@@ -138,10 +159,11 @@ export class Hud {
     this.setDetail(this.head(a.title, facts.childElementCount ? facts : null),
       ...(a.reasons.length > 0 ? [el('div.reasons', {}, ...a.reasons.map((r) => el('span', {}, `${r.text} `, el(`b.${r.amount < 0 ? 'bad' : 'good'}`, {}, signed(r.amount)))))] : []),
       el('p', {}, ...rich(a.text), owner ? el('span.owner', {}, ` ${owner}`) : ''),
-      ...(actions.length ? [el('div.actions', {}, ...actions.map((x) => el('button.wide', { disabled: !x.ok, onclick: x.run }, x.label, el('span.price', {}, icon('coin'), String(x.price)))))] : []));
+      kind && reaches(kind, false),
+      ...(actions.length ? [el('div.actions', {}, ...actions.map((x) => el('button.wide.slim', { disabled: !x.ok, onclick: x.run }, x.label, el('span.price', {}, icon('coin'), String(x.price)))))] : []));
   }
 
-  /** First-game advice above the build bar. */
+  /** First-game advice, below the numbers. */
   teach(text: string | null, skip?: () => void) {
     if (!text) {
       if (this.tip.childElementCount) { this.tip.replaceChildren(); this.resized(); }
@@ -163,7 +185,6 @@ export class Hud {
   private hide = 0;
   toast(text: string, seconds = 2.6) {
     this.toastBox.textContent = text;
-    this.toastBox.style.top = `${this.top.offsetHeight + 6}px`;
     this.toastBox.classList.add('on');
     clearTimeout(this.hide);
     this.hide = window.setTimeout(() => this.toastBox.classList.remove('on'), seconds * 1000);

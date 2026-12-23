@@ -2,13 +2,15 @@
 import { HOMES, IDEA, IDEAS, INFO, LEVELS, MAP, MAPS, MAYOR, MAYORS, TURNS, type Idea, type Kind, type Level, type MapType, type Mayor } from '../game/content';
 import { POINTS, canLearn, ideaCost, score, type Player, type State } from '../game/rules';
 import type { Choices, Save } from '../game/save';
-import { el, icon, plural, rich, type Icon } from './dom';
+import { blueprint } from './blueprint';
+import { el, icon, plural, replay, rich, type Icon } from './dom';
+import { diagram, reaches } from './reach';
 
 export type Pictures = (look: string) => HTMLCanvasElement;
 const LEVEL: Record<Level, [string, string]> = {
-  easy: ['Easy', 'Rivals are slow to spot a good move.'],
-  normal: ['Normal', 'Rivals plan well and make a few mistakes.'],
-  hard: ['Hard', 'Rivals miss very little. They get no extra coins.'],
+  easy: ['Easy', 'Rivals often miss good moves.'],
+  normal: ['Normal', 'Rivals plan well but make some mistakes.'],
+  hard: ['Hard', 'Rivals rarely make mistakes. They follow the same rules as you.'],
 };
 
 /** Each mayor's color, for everything inside `node`. */
@@ -52,7 +54,7 @@ export function startPanel(save: Save, picture: Pictures, on: { start: (c: Choic
           const tile = el('span.face', { style: `--face:${MAYOR[v].color}` }, picture(MAYOR[v].special));
           return [tile, MAYOR[v].name];
         }, '.faces'),
-        el('p.note', {}, `${m.about} Starts with ${IDEA[m.idea].name}. Special building: `, el('b', {}, INFO[m.special].name), '. ', ...rich(INFO[m.special].rule)),
+        el('p.note', {}, `${m.about} Starts with the ${IDEA[m.idea].name} idea. Special building: `, el('b', {}, INFO[m.special].name), '. ', ...rich(INFO[m.special].rule)),
         choose('Map', MAPS, () => c.map, (v: MapType) => (c.map = v), (v) => [MAP[v].name], '.maps'),
         el('p.note', {}, MAP[c.map].about),
         el('div.two', {},
@@ -70,42 +72,65 @@ export function startPanel(save: Save, picture: Pictures, on: { start: (c: Choic
 
 // --- Ideas -----------------------------------------------------------------------------
 
-const COLUMNS: Idea[][] = [0, 3, 6, 9, 12].map((i) => IDEAS.slice(i, i + 3) as Idea[]);
 const PICTURE: Partial<Record<Idea, string>> = { masonry: 'home3-0', steel: 'home4-0', engineering: 'lighthouse' };
+const BRANCH = ['#ffd257', '#7be08a', '#ff9d6b', '#6fdcff', '#e2a6ff'];
 
-export function ideasPanel(player: Player, picture: Pictures, learn: (i: Idea) => void, close: () => void) {
+/** A sheet of blueprints. Learning an idea turns its drawing into the real thing. */
+export function ideasPanel(player: Player, picture: Pictures, learn: (i: Idea) => boolean, close: () => void) {
   const about = el('div.idea-about');
-  let picked: Idea | null = null;
+  const purse = el('div.purse', {}, icon('coin'), String(player.coins));
   const nodes = new Map<Idea, HTMLElement>();
+  const both = (idea: Idea) => {
+    const real = picture(PICTURE[idea] ?? lookFor(IDEA[idea].kind!));
+    const lines = document.createElement('canvas');
+    lines.width = real.width;
+    lines.height = real.height;
+    lines.getContext('2d')!.drawImage(blueprint(real), 0, 0);
+    lines.className = 'picture lines';
+    return el('span.pic', {}, lines, real);
+  };
+  const look = (idea: Idea) => {
+    const known = player.ideas.includes(idea);
+    const ready = canLearn(player, idea);
+    const node = nodes.get(idea)!;
+    node.className = `idea ${known ? 'known' : ready ? (player.coins >= ideaCost(player, idea) ? 'ready rich' : 'ready') : 'locked'}${node.classList.contains('picked') ? ' picked' : ''}`;
+    node.querySelector('.price')!.replaceChildren(...(known ? [icon('check')] : ready ? [icon('coin'), String(ideaCost(player, idea))] : [icon('lock')]));
+  };
   const show = (idea: Idea) => {
-    picked = idea;
-    for (const [i, n] of nodes) n.classList.toggle('picked', i === picked);
-    const { name, kind, needs, rule } = IDEA[idea];
+    for (const [i, n] of nodes) n.classList.toggle('picked', i === idea);
+    const { name, kind, needs, rule, tier } = IDEA[idea];
     const known = player.ideas.includes(idea);
     const price = ideaCost(player, idea);
     const ready = canLearn(player, idea);
+    const short = price - player.coins;
+    about.className = `idea-about${known ? ' known' : ''}`;
     about.replaceChildren(
-      el('div', {}, el('h3', {}, name), el('p', {}, ...rich(kind ? `${rule} ${INFO[kind].rule}` : rule))),
-      known ? el('span.state', {}, icon('check'), 'Learned')
-        : !ready ? el('span.state', {}, icon('lock'), `Needs ${IDEA[needs!].name}`)
-          : el('button.wide.primary', { disabled: player.coins < price, onclick: () => learn(idea) }, player.coins < price ? `Needs ${plural(price - player.coins, 'more coin', 'more coins')}` : 'Learn', el('span.price', {}, icon('coin'), String(price))),
+      el('div.what', {}, both(idea), el('div', {}, el('h3', {}, name), el('p', {}, ...rich(kind ? `${rule} ${INFO[kind].rule}` : rule)), kind ? reaches(kind) : null)),
+      known ? el('span.state', {}, icon('check'), `Learned, worth ${POINTS.idea[tier]} points`)
+        : !ready ? el('span.state', {}, icon('lock'), `Learn ${IDEA[needs!].name} first`)
+          : el('button.wide.primary', { disabled: short > 0, onclick: () => take(idea) }, short > 0 ? `You need ${plural(short, 'more coin', 'more coins')}` : 'Learn', el('span.price', {}, icon('coin'), String(price))),
     );
   };
-  const tree = el('div.tree', {}, ...COLUMNS.map((col) => el('div.branch', {}, ...col.map((idea) => {
-    const known = player.ideas.includes(idea);
-    const ready = canLearn(player, idea);
-    const price = ideaCost(player, idea);
-    const node = el(`button.idea${known ? '.known' : ready ? (player.coins >= price ? '.ready.rich' : '.ready') : '.locked'}`, { onclick: () => show(idea) },
-      el('span.pic', {}, picture(PICTURE[idea] ?? lookFor(IDEA[idea].kind!))),
-      el('b', {}, IDEA[idea].name),
-      known ? el('span.price', {}, icon('check')) : el('span.price', {}, icon(ready ? 'coin' : 'lock'), ready ? String(price) : ''));
+  const take = (idea: Idea) => {
+    if (!learn(idea)) return;
+    purse.lastChild!.textContent = String(player.coins);
+    for (const i of nodes.keys()) look(i);
+    show(idea);
+    replay(nodes.get(idea)!, 'fresh');
+    replay(about, 'fresh');
+    setTimeout(close, 1350);
+  };
+  const tree = el('div.tree', {}, ...IDEAS.map((idea, n) => {
+    const node = el('button.idea', { onclick: () => show(idea), style: `--b:${BRANCH[Math.floor(n / 3)]};grid-area:${4 - IDEA[idea].tier}/${Math.floor(n / 3) + 1}` }, both(idea), el('b', {}, IDEA[idea].name), el('span.price'));
     nodes.set(idea, node);
+    look(idea);
     return node;
-  }))));
-  const panel = sheet('Ideas', close, el('p.note', {}, 'Every idea you learn makes the next one dearer. Choose what suits your land.'), tree);
-  panel.append(about);
+  }));
+  const panel = el('section.sheet.ideas', { role: 'dialog', 'aria-label': 'Ideas' },
+    el('header', {}, el('h2', {}, 'Ideas'), purse, el('button.round', { onclick: close, ariaLabel: 'Close' }, icon('close'))),
+    el('p.note', {}, 'Each idea you learn makes the next one cost 5 coins more.'),
+    tree, about);
   show(IDEAS.find((i) => canLearn(player, i) && player.coins >= ideaCost(player, i)) ?? IDEAS.find((i) => canLearn(player, i)) ?? 'farming');
-  panel.classList.add('ideas');
   return panel;
 }
 
@@ -150,23 +175,25 @@ export function resultsPanel(s: State, record: boolean, on: { again: () => void;
 
 export function helpPanel(picture: Pictures, close: () => void) {
   const item = (look: string, title: string, text: string) => el('div.help', {}, picture(look), el('div', {}, el('h3', {}, title), el('p', {}, ...rich(text))));
+  const side = (steps: number, use: 'claim' | 'effect', count: string, text: string) => el('div', {}, diagram(steps, use), el('b', {}, count), el('span', {}, text));
   const point = (i: Icon, text: string) => el('li', {}, icon(i), el('span', {}, text));
   return sheet('How to play', close,
-    item('hall-marlow', 'The goal', `Have the most points after ${TURNS} turns. You and your rivals share one map, and land goes to whoever claims it first.`),
-    item('outpost', 'Claim land', 'You can only build on your own land. Every building claims free tiles beside it, so building at the edge makes your city bigger.'),
-    item('park', 'Mind the neighbors', 'A building affects the 8 tiles around it. Pick a building and the map shows what each tile would bring before you pay.'),
-    item('home3-0', 'Grow your homes', `Happy homes grow by one step a turn: ${HOMES.map((h) => `${h.name.toLowerCase()} (${h.needs})`).join(', ')}. The number is the happiness each one needs. Parks, forests, water, shops and schools help. Mines and factories hurt.`),
-    item('shop-1', 'Earn coins', 'Coins come in when you end your turn, from buildings and from taxes: +[1 coin] for every 5 residents. Each building of a kind makes the next one dearer.'),
+    item('hall-marlow', 'The goal', `Have the most points after ${TURNS} turns. You and your rivals share one map, and each tile belongs to whoever claims it first.`),
+    item('outpost', 'Claiming land', 'You can only build on land you own. Each new building claims the free tiles on its 4 sides, but not the corners. Outposts and Harbors claim all 8 tiles around them. Stations and Lighthouses claim all 24 tiles up to 2 away.'),
+    item('park', 'What affects what', 'Most buildings reach all 8 tiles around them, corners included. Some reach 2 tiles away, which makes 24 tiles. Only your own buildings count, but forests, water, fish and wonders count no matter who owns them.'),
+    el('div.key', {}, side(0, 'claim', '4 tiles', 'What most buildings claim'), side(1, 'effect', '8 tiles', 'How far most buildings reach'), side(2, 'effect', '24 tiles', 'How far a few of them reach')),
+    item('home3-0', 'Growing homes', `When you end your turn, each happy home grows one step. A ${HOMES[1].name.toLowerCase()} needs ${HOMES[1].needs} happiness, an ${HOMES[2].name.toLowerCase()} ${HOMES[2].needs} and a ${HOMES[3].name.toLowerCase()} ${HOMES[3].needs}. The last two also need an idea. Parks, forests, water, shops and schools make homes happier. Mines, factories and power plants make them less happy.`),
+    item('shop-1', 'Earning coins', 'You collect coins each time you end your turn. They come from your buildings and from taxes, which are +[1 coin] for every 5 residents. Each time you build something, the next one of the same kind costs more.'),
     el('div.help', {}, el('div', {}, el('h3', {}, 'Points'), el('ul.points', {},
-      point('people', `${POINTS.resident} for each resident`), point('heart', `${POINTS.joy} for each home's happiness, up to 10 a home`), point('trade', `${POINTS.trade} for each coin your buildings earn a turn`),
-      point('land', `${POINTS.land} for each tile of land`), point('idea', `${POINTS.idea[1]}, ${POINTS.idea[2]} or ${POINTS.idea[3]} for each idea, by row`)))),
+      point('people', `${POINTS.resident} for each resident`), point('heart', `${POINTS.joy} for each happiness your homes have, up to 10 a home`), point('trade', `${POINTS.trade} for each coin your buildings earn a turn`),
+      point('land', `${POINTS.land} for each tile you own`), point('idea', `${POINTS.idea[1]}, ${POINTS.idea[2]} or ${POINTS.idea[3]} for each idea, more for the higher rows`)))),
   );
 }
 
 export function menuPanel(on: { help: () => void; quit: () => void; close: () => void }) {
   return sheet('Menu', on.close,
-    el('button.wide', { onclick: on.close }, 'Keep building'),
+    el('button.wide', { onclick: on.close }, 'Back to the game'),
     el('button.wide', { onclick: on.help }, 'How to play'),
-    el('button.wide', { onclick: on.quit }, 'New game or other settings'),
-    el('p.note', {}, 'Your game is saved after every move.'));
+    el('button.wide', { onclick: on.quit }, 'New game'),
+    el('p.note', {}, 'Your game is saved after every move, so you can continue it from the start screen.'));
 }

@@ -229,11 +229,11 @@ export class Stage {
   }
 
   /** Moves just enough to bring a tile clear of the edges and panels. */
-  ensure(i: number) {
+  ensure(i: number, cover = { top: 0, bottom: 0 }) {
     const p = this.project(i, 0.4);
     const side = 46;
     const dx = Math.max(0, side - p.x) + Math.min(0, this.width - side - p.x);
-    const dy = Math.max(0, this.insets.top + 84 - p.y) + Math.min(0, this.height - this.insets.bottom - 40 - p.y);
+    const dy = Math.max(0, this.insets.top + cover.top + 60 - p.y) + Math.min(0, this.height - this.insets.bottom - cover.bottom - 40 - p.y);
     if (!dx && !dy) return;
     const g = this.ground(dx, dy);
     this.aim = { x: this.focus.x - g.x, z: this.focus.z - g.z, zoom: this.zoom };
