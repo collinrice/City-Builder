@@ -72,7 +72,6 @@ export class Stage {
   private carMesh: THREE.InstancedMesh;
   private roads: number[][] = [];
   private state: State | null = null;
-  private viewer = 0;
   private time = 0;
   private last = 0;
   private skip = false;
@@ -275,13 +274,13 @@ export class Stage {
 
   private lookAt(s: State, i: number) {
     const t = s.tiles[i];
-    return lookOf(t.kind!, { level: t.level, variant: (i * 7 + Math.floor(i / s.size) * 3) % 12, mayor: s.players[t.owner].mayor, earns: t.kind === 'shop' ? earns(s, i) : 0 });
+    const town = s.towns[t.town];
+    return lookOf(t.kind!, { level: t.kind === 'hall' ? town.level : t.level, town: !t.town ? 'capital' : town?.joined ? 'mine' : 'free', variant: (i * 7 + Math.floor(i / s.size) * 3) % 12, mayor: s.mayor, earns: t.kind === 'shop' ? earns(s, i) : 0 });
   }
 
   /** Shows a new or loaded game. */
-  load(s: State, viewer: number) {
+  load(s: State) {
     this.state = s;
-    this.viewer = viewer;
     this.blocks.clear();
     this.leaving = [];
     this.puffs = [];
@@ -291,7 +290,7 @@ export class Stage {
     const r = (s.size / 2) * 1.5;
     Object.assign(this.sun.shadow.camera, { left: -r, right: r, top: r, bottom: -r, near: 1, far: 60 });
     this.sun.shadow.camera.updateProjectionMatrix();
-    this.terrain.sync(s, viewer, () => false, true);
+    this.terrain.sync(s, () => false, true);
     this.sync(s, 'settled');
   }
 
@@ -301,7 +300,7 @@ export class Stage {
    */
   sync(s: State, how: 'settled' | 'lively' = 'lively', waits?: Map<number, number>) {
     this.state = s;
-    const seen = s.players[this.viewer].seen;
+    const { seen } = s;
     s.tiles.forEach((t, i) => {
       const old = this.blocks.get(i);
       const look = t.kind && seen[i] === '1' ? this.lookAt(s, i) : null;
@@ -338,7 +337,7 @@ export class Stage {
       });
     });
     this.crowdsDirty = true;
-    this.terrain.sync(s, this.viewer, (i) => !this.blocks.has(i));
+    this.terrain.sync(s, (i) => !this.blocks.has(i));
     this.findRoads(s);
     this.wake(1.4);
   }

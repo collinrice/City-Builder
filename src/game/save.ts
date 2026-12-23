@@ -1,9 +1,9 @@
-import { IDEAS, KINDS, MAPS, MAYORS, TURNS, type Level, type MapType, type Mayor } from './content';
+import { GOALS, IDEAS, KINDS, MAPS, MAYORS, TURNS, type Level, type MapType, type Mayor } from './content';
 import type { State } from './rules';
 
-const KEY = 'cornerstone-v1';
+const KEY = 'cornerstone-towns-1';
 
-export interface Choices { mayor: Mayor; map: MapType; rivals: number; level: Level }
+export interface Choices { mayor: Mayor; map: MapType; level: Level }
 export interface Save {
   game: State | null;
   choices: Choices;
@@ -15,15 +15,15 @@ export interface Save {
   taught: boolean;
 }
 
-const fresh = (): Save => ({ game: null, choices: { mayor: 'marlow', map: 'river', rivals: 1, level: 'easy' }, best: {}, wins: 0, games: 0, taught: false });
+const fresh = (): Save => ({ game: null, choices: { mayor: 'marlow', map: 'river', level: 'easy' }, best: {}, wins: 0, games: 0, taught: false });
 
 /** A damaged or outdated game is dropped rather than half-loaded. */
 export function sound(s: State | null | undefined): s is State {
-  if (!s || !Array.isArray(s.tiles) || !Array.isArray(s.players)) return false;
+  if (!s || !Array.isArray(s.tiles) || !Array.isArray(s.towns) || !Array.isArray(s.picks)) return false;
   const n = s.size * s.size;
-  return n > 0 && s.tiles.length === n && MAPS.includes(s.map) && s.turn >= 1 && s.turn <= TURNS && s.players.length >= 2 &&
-    s.tiles.every((t) => (t.kind === null || KINDS.includes(t.kind)) && t.owner >= -1 && t.owner < s.players.length && (t.kind !== 'home' || (t.level >= 1 && t.level <= 4))) &&
-    s.players.every((p) => MAYORS.includes(p.mayor) && Number.isFinite(p.coins) && p.seen.length === n && p.ideas.every((i) => IDEAS.includes(i)));
+  return n > 0 && s.tiles.length === n && MAPS.includes(s.map) && MAYORS.includes(s.mayor) && s.turn >= 1 && s.turn <= TURNS && s.towns.length > 1 &&
+    Number.isFinite(s.coins) && s.seen.length === n && s.ideas.every((i) => IDEAS.includes(i)) && GOALS.includes(s.target?.goal) &&
+    s.tiles.every((t) => (t.kind === null || KINDS.includes(t.kind)) && t.town >= -1 && t.town < s.towns.length && (t.kind !== 'home' || (t.level >= 1 && t.level <= 4)));
 }
 
 export function load(): Save {

@@ -83,10 +83,18 @@ button:focus-visible { outline: 3px solid var(--mine); outline-offset: 2px; }
 .turn small { font-size: 15px; }
 .turn b { font-size: 21px; font-weight: 850; color: #fff; }
 .under { position: relative; padding: 8px 12px 0; display: grid; gap: 8px; }
-.ranks { display: flex; flex-wrap: wrap; gap: 6px; }
-.rank { background: var(--c); color: var(--o); border-radius: 8px; padding: 4px 8px 1px; font-size: 13px; font-weight: 700; line-height: 1.35; display: flex; gap: 6px; }
-.rank b { font-weight: 850; }
-.rank.you { box-shadow: 0 0 0 2px #fff; }
+.goal { background: var(--paper); border-radius: 13px; padding: 8px 12px 9px; display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 3px 12px; box-shadow: 0 3px 12px rgba(5, 11, 17, 0.4); }
+.goal b { display: block; font-size: 17px; font-weight: 800; line-height: 1.2; }
+.goal small { display: block; font-size: 13.5px; line-height: 1.25; color: var(--soft); }
+.goal .count { font-size: 19px; font-weight: 850; padding-top: 3px; }
+.goal .state { width: 26px; height: 26px; min-height: 0; border-radius: 50%; background: var(--good); color: var(--ink); display: grid; place-items: center; font-size: 17px; }
+.goal.late .count { color: #ffb45e; }
+.bar { display: block; height: 6px; border-radius: 3px; background: var(--wash); overflow: hidden; }
+.bar i { display: block; height: 100%; border-radius: 3px; background: #7fe3ff; transition: width .5s cubic-bezier(.2, .8, .3, 1); }
+.goal .bar { grid-column: 1 / -1; margin-top: 2px; }
+.goal.met .bar i { background: var(--good); }
+.goal.late:not(.met) .bar i { background: #ffb45e; }
+.fill { display: grid; gap: 5px; font-size: 14px; color: var(--soft); font-weight: 650; }
 
 .tip:empty { display: none; }
 .tip {
@@ -251,8 +259,7 @@ legend { font-size: 14px; font-weight: 750; padding: 0 0 4px; }
 .options { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 5px; }
 .options button { min-height: 44px; border-radius: 11px; background: var(--wash); font-weight: 700; font-size: 15px; padding-top: 4px; }
 .options.maps { grid-auto-columns: auto; }
-.options.maps button, .two .options button { font-size: 14px; letter-spacing: -.01em; }
-.two { display: grid; grid-template-columns: 2fr 3fr; gap: 16px; }
+.options.maps button { font-size: 14px; letter-spacing: -.01em; }
 .options button[aria-pressed='true'] { background: var(--mine); color: var(--on-mine); }
 .faces button { padding: 5px 5px 4px; }
 .face { display: block; border-radius: 9px; background: color-mix(in srgb, var(--face) 38%, #4a5c69); margin-bottom: 3px; }
@@ -265,25 +272,26 @@ legend { font-size: 14px; font-weight: 750; padding: 0 0 4px; }
 .end .actions { padding: 8px 18px calc(var(--bottom) + 2px); }
 .end .kicker { font-size: 14px; font-weight: 650; color: var(--soft); margin-bottom: -8px; }
 .end h2.big { font-size: 38px; font-weight: 900; letter-spacing: -.035em; }
-.chart svg { width: 100%; display: block; overflow: visible; }
-.chart path { fill: none; stroke-width: 3.5; stroke-linecap: round; stroke-linejoin: round; }
-.chart .under { stroke: var(--paper); stroke-width: 7; }
-.chart .base { stroke: var(--line); stroke-width: 1.5; }
-.results { display: grid; grid-template-columns: 76px repeat(var(--n), minmax(0, 1fr)); font-size: 15px; row-gap: 5px; column-gap: 5px; align-items: center; }
-.results > :nth-child(n) { text-align: right; padding-right: 6px; }
-.results > * { min-width: 0; }
-.results .label { text-align: left; }
-.results .city { background: var(--c); color: var(--o); border-radius: 7px; font-size: 12px; text-align: center; padding: 5px 0 2px; letter-spacing: -.035em; }
-.results > .city:nth-child(n) { padding-right: 0; }
-.results strong { font-size: 19px; font-weight: 850; border-top: 1px solid var(--line); padding-top: 8px; margin-top: 2px; }
-.results b { font-weight: 800; }
+.tally { display: grid; grid-template-columns: 22px 1fr auto; gap: 7px 10px; align-items: center; font-size: 16px; padding-top: 6px; }
+.tally .icon { font-size: 19px; color: var(--soft); }
+.tally b { font-weight: 800; text-align: right; }
+.tally strong { font-size: 22px; font-weight: 850; border-top: 1px solid var(--line); padding-top: 9px; margin-top: 3px; text-align: right; }
+.tally strong:nth-last-child(2) { text-align: left; }
+.tally > span:nth-last-child(3) { border-top: 1px solid var(--line); align-self: stretch; margin-top: 3px; margin-right: -10px; }
+.tally strong:nth-last-child(2) { margin-right: -10px; }
+.choice { animation: none; }
+.choice .scroll { padding-bottom: calc(var(--bottom) + 8px); gap: 10px; }
+.choice h2.big { font-size: 30px; line-height: 1.08; text-wrap: balance; }
+.option { display: grid; grid-template-columns: 44px 1fr; gap: 12px; align-items: center; text-align: left; background: var(--wash); border-radius: 16px; padding: 14px 16px 12px 12px; min-height: 76px; }
+.option > .icon { width: 44px; height: 44px; padding: 10px; border-radius: 12px; background: var(--mine); color: var(--on-mine); }
+.option b { display: block; font-size: 19px; font-weight: 800; line-height: 1.2; }
+.option span span { display: block; font-size: 15px; line-height: 1.3; color: var(--body); }
+.option em { display: block; font-style: normal; font-size: 15px; font-weight: 700; color: #ffd257; margin-top: 3px; }
+.option:active { background: var(--line); }
 .help { display: grid; grid-template-columns: 72px 1fr; gap: 12px; align-items: start; }
-.help:last-child { grid-template-columns: 1fr; }
-.key { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; text-align: center; background: var(--wash); border-radius: 14px; padding: 14px 8px 10px; }
-.key div { display: grid; justify-items: center; align-content: start; }
-.key .diagram { width: 78px; margin: 0 0 7px; }
-.key .off { fill: #43565f; }
-.key span { font-size: 13.5px; line-height: 1.25; color: var(--body); }
+
+.help > :only-child { grid-column: 1 / -1; }
+.help > .diagram { width: 72px; align-self: start; margin-top: 6px; }
 .help p { font-size: 15.5px; color: var(--body); margin-top: 3px; }
 .points { list-style: none; padding: 0; display: grid; gap: 7px; margin-top: 8px; font-size: 15.5px; }
 .points li { display: flex; gap: 9px; }

@@ -1,12 +1,10 @@
 import './ui/style.css';
-import { INFO, MAYOR, TURNS, type Idea, type Kind } from './game/content';
-import { STYLE, playTurn } from './game/ai';
+import { HOMES, IDEAS, INFO, MAYOR, MAYORS, STAGE, TOWNS, TURNS, type Idea, type Kind } from './game/content';
 import { describe, explainPlace } from './game/explain';
 import { newGame } from './game/mapgen';
-import { seeded } from './game/random';
 import {
-  CLEAR_COST, FILL_COST, HALL_COINS, RUIN_COINS, act, canClear, canFill, canPlace, city, costOf, earns, nextTurn, preview, residentsAt, score, settle,
-  type Outcome, type State,
+  CLEAR_COST, FILL_COST, RUIN_COINS, act, canClear, canFill, canPlace, city, costOf, earns, endTurn as settle, mine, pickPerk, pickTarget, preview, residentsAt, residentsOf, roadTo, score,
+  type State,
 } from './game/rules';
 import { load, store, type Choices } from './game/save';
 import { lookOf } from './scene/models';
@@ -15,8 +13,8 @@ import demo from './demo.json';
 import { el } from './ui/dom';
 import { tap } from './ui/haptics';
 import { Hud } from './ui/hud';
-import { Overlay } from './ui/overlay';
-import { dress, helpPanel, ideasPanel, lookFor, menuPanel, resultsPanel, startPanel } from './ui/panels';
+import { Overlay, type Plate } from './ui/overlay';
+import { dress, helpPanel, ideasPanel, lookFor, menuPanel, perkPanel, resultsPanel, startPanel, targetPanel } from './ui/panels';
 
 const root = document.getElementById('app')!;
 const save = load();
@@ -30,7 +28,7 @@ const stage = new Stage(mapCanvas);
 const overlay = new Overlay(labelCanvas, stage);
 
 // --- Pictures for the menus -------------------------------------------------------------
-const looks = [...(Object.keys(INFO) as Kind[]).filter((k) => k !== 'hall').map(lookFor), 'home3-0', 'home4-0', lookOf('hall', { mayor: 'marlow' })];
+const looks = [...(Object.keys(INFO) as Kind[]).filter((k) => k !== 'hall').map(lookFor), 'home2-0', 'home3-0', 'home4-0', 'bridge', 'chapel-free', ...MAYORS.map((m) => lookOf('hall', { mayor: m, town: 'capital' }))];
 const pictures = stage.portraits(looks);
 const picture = (look: string) => {
   const from = pictures.get(look)!;
@@ -48,8 +46,6 @@ let kind: Kind | null = null;
 let at: number | null = null;
 let busy = false;
 let panel: HTMLElement | null = null;
-/** Rivals whose land you have seen. You always know yourself. */
-let met = new Set([0]);
 
 const hud = new Hud(root, picture, {
   pick: (k) => pickKind(k), build: () => build(), ideas: () => openIdeas(), end: () => void endTurn(), menu: () => openMenu(), dismiss: () => drop(),
@@ -79,80 +75,81 @@ function open(node: HTMLElement | null) {
 
 // --- Drawing the current choice ---------------------------------------------------------------
 
-const seen = (i: number) => game.players[0].seen[i] === '1';
-
-function meet() {
-  for (let i = 0; i < game.tiles.length; i++) {
-    const { owner } = game.tiles[i];
-    if (owner > 0 && seen(i) && !met.has(owner)) {
-      met.add(owner);
-      const m = MAYOR[game.players[owner].mayor];
-      hud.toast(`You found ${m.city}, ${m.name}'s city.`, 3.4);
-    }
-  }
-}
+const seen = (i: number) => game.seen[i] === '1';
 
 function plates() {
-  overlay.plates = game.tiles.flatMap((t, i) => {
-    if (t.kind !== 'hall' || !seen(i)) return [];
-    const m = MAYOR[game.players[t.owner].mayor];
-    return [{ at: i, height: 1.72, name: m.city, color: m.color, on: m.on, you: t.owner === 0 }];
+  const m = MAYOR[game.mayor];
+  overlay.plates = game.towns.flatMap((t, n): Plate[] => {
+    if (!seen(t.at)) return [];
+    const big = !n || t.level >= 3;
+    if (t.joined) {
+      const next = TOWNS[t.level];
+      return [{ at: t.at, height: big ? 1.72 : 1.25, name: t.name, color: m.color, on: m.on, you: !n, level: t.level, share: next ? residentsOf(game, n) / next.residents : undefined }];
+    }
+    const price = playing ? roadTo(game, n)?.price : undefined;
+    return [{ at: t.at, height: 1.25, name: t.name, color: '#22313f', on: '#ffffff', you: false, price, dear: (price ?? 0) > game.coins }];
   });
 }
 
 function refresh(instantly = false) {
-  const me = game.players[0];
   const marks = new Map<number, Mark>();
   overlay.badges = [];
   stage.hideGhost();
 
   if (kind && !busy) {
-    const price = costOf(game, 0, kind);
-    const spots = game.tiles.flatMap((_, i) => (canPlace(game, 0, i, kind!) ? [i] : []));
+    const price = costOf(game, kind);
+    const spots = game.tiles.flatMap((_, i) => (canPlace(game, i, kind!) ? [i] : []));
     for (const i of spots) marks.set(i, 'open');
-    if (at !== null && canPlace(game, 0, at, kind)) {
-      const v = preview(game, 0, at, kind);
+    if (at !== null && canPlace(game, at, kind)) {
+      const v = preview(game, at, kind);
       stage.showGhost(kind, at);
       marks.clear();
-      for (const j of v.claims) if (seen(j)) marks.set(j, 'claim');
       for (const e of v.effects) {
         marks.set(e.at, e.coins < 0 || e.happy < 0 ? (e.coins > 0 || e.happy > 0 ? 'mixed' : 'bad') : 'good');
         overlay.badges.push({ at: e.at, height: stage.heightAt(e.at) + 0.12, coins: e.coins || undefined, hearts: e.happy || undefined });
       }
       marks.set(at, 'chosen');
       if (v.own || v.happy !== null) overlay.badges.push({ at, height: 1.02, coins: v.own || undefined, hearts: v.happy ?? undefined, total: true, strong: true });
-      hud.preview(kind, price, explainPlace(game, 0, kind, v), me.coins >= price);
+      hud.preview(kind, price, explainPlace(game, kind, v), game.coins >= price);
     } else {
       at = null;
       for (const i of spots) {
-        const v = preview(game, 0, i, kind);
+        const v = preview(game, i, kind);
         const hearts = v.happy ?? v.effects.reduce((n, e) => n + e.happy, 0);
-        const claims = kind === 'outpost' || kind === 'lighthouse';
-        if (claims && !v.claims.length) continue;
         if (v.coins || hearts || kind === 'home') overlay.badges.push({ at: i, height: 0.05, coins: v.coins || undefined, hearts: hearts || kind === 'home' ? hearts : undefined, total: kind === 'home' });
       }
-      hud.building(kind, spots.length, price - me.coins);
+      hud.building(kind, spots.length, price - game.coins);
     }
   } else if (at !== null && !busy) {
     showTile(at, marks);
   } else hud.clear();
 
   stage.mark(marks);
-  hud.refresh(game, { kind, at, busy, met, instantly });
+  hud.refresh(game, { kind, at, busy, instantly });
   plates();
   teach();
 }
 
 function showTile(i: number, marks: Map<number, Mark>) {
-  marks.set(i, 'chosen');
   const t = game.tiles[i];
-  const coins = game.players[0].coins;
-  const owner = t.owner > 0 ? `This land belongs to ${MAYOR[game.players[t.owner].mayor].city}.` : t.owner < 0 ? 'Nobody owns this land yet.' : null;
+  const { coins } = game;
+  // Anywhere in a village that is not yours, the village itself is what matters
+  const village = t.town >= 0 && !game.towns[t.town].joined ? t.town : null;
+  marks.set(village === null ? i : game.towns[village].at, 'chosen');
+  if (village !== null) {
+    const road = roadTo(game, village);
+    for (const j of road?.path ?? []) marks.set(j, coins >= road!.price ? 'good' : 'mixed');
+    const { at: center } = game.towns[village];
+    return hud.tile(describe(game, center), null, road ? null : canBridge() ? 'Explore more land or connect a closer village first.' : 'No road can reach it yet. Connect a closer village first, or learn Engineering to build bridges.',
+      road ? [{ label: coins >= road.price ? 'Build the road' : 'Not enough coins', main: true, price: road.price, ok: coins >= road.price, run: () => connect(village) }] : []);
+  }
   const actions = [];
-  if (canFill(game, 0, i)) actions.push({ label: t.ground === 'water' ? 'Fill in' : 'Level the ground', price: FILL_COST, ok: coins >= FILL_COST, run: () => work('fill', i) });
-  if (canClear(game, 0, i)) actions.push({ label: 'Tear down', price: CLEAR_COST, ok: coins >= CLEAR_COST, run: () => work('clear', i) });
-  hud.tile(describe(game, i), t.kind, owner, actions);
+  if (canFill(game, i)) actions.push({ label: t.ground === 'water' ? 'Fill in' : 'Level the ground', price: FILL_COST, ok: coins >= FILL_COST, run: () => work('fill', i) });
+  if (canClear(game, i)) actions.push({ label: 'Tear down', price: CLEAR_COST, ok: coins >= CLEAR_COST, run: () => work('clear', i) });
+  hud.tile(describe(game, i), t.kind === 'hall' ? null : t.kind, t.town < 0 && !t.road ? 'You can only build inside your towns.' : null, actions);
 }
+
+const canBridge = () => game.ideas.includes('engineering');
 
 function drop() {
   kind = null;
@@ -168,7 +165,7 @@ function pickKind(k: Kind) {
   // With a free tile already chosen, picking a building tries it right there
   if (kind === k && at === null) kind = null;
   else {
-    if (at !== null && !canPlace(game, 0, at, k)) at = null;
+    if (at !== null && !canPlace(game, at, k)) at = null;
     kind = k;
   }
   refresh();
@@ -181,7 +178,7 @@ function tapTile(i: number | null) {
     return;
   }
   if (kind && at === i) return build();
-  if (kind && !canPlace(game, 0, i, kind)) kind = null;
+  if (kind && !canPlace(game, i, kind)) kind = null;
   else if (!kind && at === i) return drop();
   tap();
   at = i;
@@ -190,26 +187,39 @@ function tapTile(i: number | null) {
   if (at !== null) stage.ensure(at, hud.cover());
 }
 
-function show(o: Outcome, from: number) {
-  if (o.revealed.length) stage.terrain.part(from, o.revealed);
-  for (const r of o.ruins) {
-    stage.later(0.45, () => {
-      overlay.float(r, `+${RUIN_COINS}`, '#ffd257', 0, 0.4);
-      stage.confetti(r, ['#ffbf2b', '#fff0c2']);
-    });
-    hud.toast(`You found ${RUIN_COINS} coins in the ruins.`);
-  }
+function found(ruins: number[]) {
+  for (const r of ruins) stage.later(0.45, () => {
+    overlay.float(r, `+${RUIN_COINS}`, '#ffd257', 0, 0.4);
+    stage.confetti(r, ['#ffbf2b', '#fff0c2']);
+  });
+  if (ruins.length) hud.toast(`You found ${ruins.length * RUIN_COINS} coins in the ruins.`);
+}
+
+/** Builds the road to a village, which makes it yours. */
+function connect(town: number) {
+  if (busy) return;
+  const done = act(game, { do: 'road', town });
+  if (!done) return;
+  tap();
+  const { at: center, name } = game.towns[town];
+  if (done.revealed.length) stage.terrain.part(center, done.revealed);
+  stage.sync(game);
+  stage.hop(center, 2);
+  stage.later(0.25, () => stage.confetti(center, ['#ffffff', MAYOR[game.mayor].color, '#ffbf2b'], 22));
+  hud.toast(`${name} joins you. You can build on its land now.`);
+  found(done.ruins);
+  at = null;
+  refresh();
+  store(save);
 }
 
 function build() {
   if (kind === null || at === null || busy) return;
-  const v = preview(game, 0, at, kind);
-  const price = costOf(game, 0, kind);
-  const done = act(game, 0, { do: 'place', at, kind });
-  if (!done) return;
+  const v = preview(game, at, kind);
+  const price = costOf(game, kind);
+  if (!act(game, { do: 'place', at, kind })) return;
   tap();
   const here = at;
-  show(done, here);
   stage.sync(game);
   if (v.own) overlay.float(here, `+${v.own}`, '#ffd257', 0.4, 0.8);
   for (const e of v.effects) {
@@ -220,14 +230,13 @@ function build() {
   }
   at = null;
   // Keep the same building in hand while there are coins and room for another
-  if (INFO[kind].single || game.players[0].coins < price || !game.tiles.some((_, i) => canPlace(game, 0, i, kind!))) kind = null;
-  meet();
+  if (INFO[kind].single || game.coins < price || !game.tiles.some((_, i) => canPlace(game, i, kind!))) kind = null;
   refresh();
   store(save);
 }
 
 function work(what: 'fill' | 'clear', i: number) {
-  if (!act(game, 0, { do: what, at: i })) return;
+  if (!act(game, { do: what, at: i })) return;
   tap();
   stage.sync(game);
   if (what === 'clear') at = i;
@@ -241,8 +250,8 @@ function openIdeas() {
   at = null;
   refresh();
   let fresh: Idea | null = null;
-  const p = ideasPanel(game.players[0], picture, (idea: Idea) => {
-    if (fresh || !act(game, 0, { do: 'learn', idea })) return false;
+  const p = ideasPanel(game, picture, (idea: Idea) => {
+    if (fresh || !act(game, { do: 'learn', idea })) return false;
     fresh = idea;
     tap();
     store(save);
@@ -253,13 +262,13 @@ function openIdeas() {
     refresh();
     if (fresh) learned(fresh);
   });
-  dress(p, game.players[0].mayor);
+  dress(p, game.mayor);
   open(p);
 }
 
 function learned(idea: Idea) {
   const k = (Object.keys(INFO) as Kind[]).find((x) => INFO[x].idea === idea);
-  hud.toast(k ? `You can now build the ${INFO[k].name}.` : idea === 'engineering' ? 'Tap open water or a bare mountain you own to turn it into flat ground.' : idea === 'masonry' ? 'Townhouses with 5 happiness can now grow into apartment blocks.' : 'Apartment blocks with 9 happiness can now grow into towers.');
+  hud.toast(k ? `You can now build the ${INFO[k].name}.` : idea === 'engineering' ? 'Roads can now cross water and mountains.' : idea === 'masonry' ? `Townhouses with ${HOMES[2].needs} happiness can now grow into apartment blocks.` : `Apartment blocks with ${HOMES[3].needs} happiness can now grow into towers.`);
   if (k) {
     kind = k;
     refresh();
@@ -269,62 +278,76 @@ function learned(idea: Idea) {
 const wait = (seconds: number) => new Promise<void>((done) => setTimeout(done, seconds * 1000));
 
 async function endTurn() {
-  if (busy) return;
+  if (busy || panel) return;
   tap();
   busy = true;
   kind = null;
   at = null;
   const round = game;
   const before = game.tiles.map((t) => (t.kind === 'home' ? t.level : 0));
-  // Work the whole round out first and save it, so closing the app halfway loses nothing
-  const { changes } = settle(game, 0);
-  const mine = game.tiles.flatMap((t, i) => (t.owner === 0 && t.kind ? [i] : []));
-  refresh();
-  const hallAt = game.tiles.findIndex((t) => t.owner === 0 && t.kind === 'hall');
-  const { x, y } = { x: hallAt % game.size, y: Math.floor(hallAt / game.size) };
-  const far = (i: number) => Math.hypot((i % game.size) - x, Math.floor(i / game.size) - y) * 0.055;
-
-  stage.sync(game, 'lively', new Map(changes.map((c) => [c.at, 0.05 + far(c.at)])));
-  for (const i of mine) {
-    const n = game.tiles[i].kind === 'hall' ? HALL_COINS : earns(game, i);
-    if (n) overlay.float(i, `+${n}`, '#ffd257', far(i));
-  }
-  for (const c of changes) {
-    const now = residentsAt(game.tiles[c.at]);
-    if (c.up) overlay.float(c.at, `+${now - [0, 2, 3, 5, 8][before[c.at]]}`, '#9fe0ff', 0.15 + far(c.at));
-  }
-
-  // Rivals think while your coins roll in
-  const random = seeded(game.seed + game.turn * 7919);
-  const moves: { at: number; o: number }[] = [];
-  for (let p = 1; p < game.players.length; p++) {
-    await wait(0.05);
-    if (game !== round) return;
-    for (const a of playTurn(game, p, STYLE[game.level], random)) if ('at' in a && a.do === 'place') moves.push({ at: a.at, o: p });
-    settle(game, p);
-  }
-  nextTurn(game);
+  const income = game.tiles.map((_, i) => (mine(game, i) ? earns(game, i) : 0));
+  // Work the whole turn out first and save it, so closing the app halfway loses nothing
+  const end = settle(game);
   store(save);
-  await wait(mine.length > 6 ? 0.75 : 0.5);
+  hud.refresh(game, { kind, at, busy });
+  hud.clear();
+  stage.mark(new Map());
+  const hallAt = game.towns[0].at;
+  const far = (i: number) => distanceFrom(hallAt, i) * 0.05;
+  stage.sync(game, 'lively', new Map(end.homes.map((c) => [c.at, 0.05 + far(c.at)])));
+  income.forEach((n, i) => { if (n) overlay.float(i, `+${n}`, '#ffd257', far(i)); });
+  for (const c of end.homes) if (c.up) overlay.float(c.at, `+${residentsAt(game.tiles[c.at]) - HOMES[before[c.at] - 1].residents}`, '#9fe0ff', 0.15 + far(c.at));
+  plates();
+  await wait(0.7);
   if (game !== round) return;
-  const waits = new Map(moves.map((m, n) => [m.at, n * 0.05] as const));
-  stage.sync(game, 'lively', waits);
-  if (moves.some((m) => seen(m.at))) await wait(Math.min(0.7, 0.25 + moves.length * 0.03));
+  if (end.revealed.length) stage.terrain.part(game.towns[end.grown[0]].at, end.revealed);
+  stage.sync(game);
+  for (const n of end.grown) {
+    stage.hop(game.towns[n].at, 2.2);
+    stage.confetti(game.towns[n].at, ['#ffffff', MAYOR[game.mayor].color, '#ffbf2b'], 20);
+  }
+  found(end.ruins);
+  if (end.grown.length || end.target) await wait(0.55);
   if (game !== round) return;
   busy = false;
-  meet();
   if (game.done) return finish();
   stage.setTime(game.turn, TURNS);
   refresh();
-  if (game.turn === TURNS) hud.toast('This is the last turn. Coins are worth nothing after it, so spend them.', 3.4);
-  else if (game.turn === TURNS - 4) hud.toast('5 turns left. New homes still have time to grow.', 3.4);
+  decide();
+}
+
+const distanceFrom = (a: number, b: number) => Math.hypot((a % game.size) - (b % game.size), Math.floor(a / game.size) - Math.floor(b / game.size));
+
+/** Asks for every choice that is still open: rewards of towns first, then the next target. */
+function decide() {
+  if (!playing || busy) return;
+  const next = () => {
+    tap();
+    store(save);
+    open(null);
+    refresh();
+    decide();
+  };
+  let p: HTMLElement;
+  if (game.picks.length) {
+    const { town } = game.picks[0];
+    stage.look(game.towns[town].at);
+    p = perkPanel(game, (which) => { pickPerk(game, which); next(); });
+  } else if (game.offer) p = targetPanel(game, (which) => { pickTarget(game, which); next(); });
+  else {
+    if (game.gifts && IDEAS.some((i) => !game.ideas.includes(i))) hud.toast('Your next idea is free. Tap the light bulb to pick it.', 3.4);
+    else if (game.turn === TURNS) hud.toast('This is the last turn. Coins are worth nothing after it, so spend them.', 3.4);
+    return;
+  }
+  dress(p, game.mayor);
+  open(p);
 }
 
 function finish() {
-  const mine = score(game, 0).total;
-  const won = game.players.every((_, i) => i === 0 || score(game, i).total <= mine);
-  const record = mine > (save.best[game.level] ?? 0);
-  if (record) save.best[game.level] = mine;
+  const { total } = score(game);
+  const won = !game.lost;
+  const record = total > (save.best[game.level] ?? 0);
+  if (record) save.best[game.level] = total;
   save.games++;
   if (won) save.wins++;
   save.taught = true;
@@ -332,15 +355,14 @@ function finish() {
   playing = false;
   store(save);
   // Clear the sky, so the whole map can be admired
-  game.players[0].seen = '1'.repeat(game.tiles.length);
-  met = new Set(game.players.map((_, i) => i));
+  game.seen = '1'.repeat(game.tiles.length);
   stage.sync(game);
   hud.show(false);
   open(null);
   stage.setInsets(0, root.clientHeight * 0.6);
-  const hallAt = game.tiles.findIndex((t) => t.owner === 0 && t.kind === 'hall');
+  const hallAt = game.towns[0].at;
   stage.look(hallAt, 0);
-  const colors = ['#ffbf2b', '#ffffff', MAYOR[game.players[0].mayor].color];
+  const colors = ['#ffbf2b', '#ffffff', MAYOR[game.mayor].color];
   if (won) for (let n = 0; n < 5; n++) stage.later(0.4 + n * 0.45, () => stage.confetti(hallAt, colors, 26));
   overlay.clear();
   overlay.plates = [];
@@ -370,7 +392,7 @@ function teach() {
     store(save);
     teach();
   };
-  const mine = (k: Kind) => game.tiles.filter((t) => t.owner === 0 && t.kind === k).length;
+  const have = (k: Kind) => game.tiles.filter((t, i) => t.kind === k && mine(game, i)).length;
   const say = (text: string, nudge: Parameters<Hud['nudge']>[0]) => { hud.teach(text, skip); hud.nudge(nudge); };
   if (busy) return hud.nudge(null);
   const step = (k: 'home' | 'park', first: string, second: string) => {
@@ -378,14 +400,19 @@ function teach() {
     else if (at === null) say(second, null);
     else say('Tap Build to confirm, or tap another tile to compare.', 'build');
   };
-  const { coins } = game.players[0];
-  if (!mine('home')) return step('home', 'Welcome, Mayor! Tap Home below to build your first home.', 'Tap a tile to try it out. The heart shows how happy a home would be there, so look for a high number.');
-  if (!mine('park') && coins >= costOf(game, 0, 'park') && game.turn < 3) return step('park', 'Happy homes grow bigger. Tap Park to build one near your home.', 'Pick one of the 8 tiles around your home. Corners count too.');
-  if (game.turn === 1) return say('Tap the arrow to end your turn. You collect coins, and happy homes grow.', 'end');
-  if (game.turn <= 3 && game.players[0].ideas.length === 1) return say('Tap the light bulb to see ideas. They unlock new buildings, so pick one that suits the land around you.', 'ideas');
-  if (game.turn <= 5) return say('A new building claims the free tiles on its 4 sides. Build outward to reach good land before your rivals.', null);
-  if (game.turn <= 7) return say('A shop earns 1 coin for each home in the 8 tiles around it, so put it in the middle of your homes.', null);
-  if (game.turn === 8) return say(`The city with the most points after ${TURNS} turns wins. How to play, in the menu, lists what scores points.`, null);
+  const joined = game.towns.filter((t) => t.joined).length;
+  if (!have('home')) return step('home', 'Welcome, Mayor! Tap Home below to build your first home.', 'Tap a tile to try it out. The heart shows how happy a home would be there, so look for a high number.');
+  if (joined === 1 && game.turn <= 4) {
+    const near = game.towns.some((t, n) => n && seen(t.at) && (roadTo(game, n)?.price ?? Infinity) <= game.coins);
+    if (near) return say('Now tap a village with a price you can pay, and build a road to it. Its land becomes yours to build on.', null);
+  }
+  if (game.turn === 1) return say(`Tap the arrow to end your turn. You collect coins, and happy homes grow. Your target is at the top: you have until the end of turn ${STAGE}.`, 'end');
+  if (game.turn >= 2 && game.turn <= STAGE && city(game).residents < game.target.amount && game.coins >= costOf(game, 'home') && have('home') < 3)
+    return step('home', `You need ${game.target.amount} residents by the end of turn ${STAGE}. Tap Home to build another one.`, 'Look for a high number, and keep homes close together so they can share parks and shops.');
+  if (!have('park') && game.coins >= costOf(game, 'park') && game.turn <= 4) return step('park', 'Happy homes grow bigger. Tap Park to build one near your home.', 'Pick one of the 8 tiles around your home. Corners count too.');
+  if (game.turn <= 4 && game.ideas.length === 1) return say('Tap the light bulb to see ideas. They unlock new buildings, so pick one that suits the land you have.', 'ideas');
+  if (game.turn <= 5) return say('The blue bar under a town fills with residents. When it is full, the town pays more and you pick a reward.', null);
+  if (game.turn <= 7) return say('Buildings that work together earn the most. Tap a building below to see what it wants around it.', null);
   save.taught = true;
   store(save);
   hud.teach(null);
@@ -400,21 +427,20 @@ function play(s: State) {
   busy = false;
   kind = null;
   at = null;
-  met = new Set([0]);
   save.game = s;
   open(null);
   root.querySelector('.back')?.remove();
   overlay.clear();
-  stage.load(s, 0);
+  stage.load(s);
   stage.setTime(s.turn, TURNS, true);
   hud.show(true);
-  s.tiles.forEach((t, i) => { if (t.owner > 0 && seen(i)) met.add(t.owner); });
   refresh(true);
   layout();
-  const hallAt = s.tiles.findIndex((t) => t.owner === 0 && t.kind === 'hall');
+  const hallAt = s.towns[0].at;
   const zoom = Math.min(74, root.clientWidth / 6.1);
   stage.look(hallAt, zoom * 0.8, true);
   stage.look(hallAt, zoom);
+  decide();
 }
 
 function begin(c: Choices) {
@@ -432,17 +458,17 @@ function title() {
   hud.show(false);
   overlay.clear();
   overlay.plates = [];
-  stage.load(game, 0);
-  stage.setTime(16, TURNS, true);
+  stage.load(game);
+  stage.setTime(Math.round(TURNS * 0.55), TURNS, true);
   stage.setInsets(root.clientHeight * 0.13, root.clientHeight * 0.52);
-  stage.look(game.tiles.findIndex((t) => t.owner === 0 && t.kind === 'hall'), root.clientWidth / 6.6, true);
+  stage.look(game.towns[0].at, root.clientWidth / 6.6, true);
   open(startPanel(save, picture, { start: begin, resume: () => save.game && play(save.game) }));
 }
 
 function openMenu() {
   const menu = () => {
-    const m = menuPanel({ close: () => open(null), help: () => { const h = helpPanel(picture, menu); dress(h, game.players[0].mayor); open(h); }, quit: title });
-    dress(m, game.players[0].mayor);
+    const m = menuPanel({ close: () => open(null), help: () => { const h = helpPanel(picture, menu); dress(h, game.mayor); open(h); }, quit: title });
+    dress(m, game.mayor);
     open(m);
   };
   menu();
@@ -536,6 +562,6 @@ void Promise.race([ready, wait(1.2)]).finally(() => {
 });
 
 // Lets automated checks read the game without guessing from pixels
-Object.assign(window, { cornerstone: { state: () => game, stage, tapTile, city: () => city(game, 0), play, endTurn } });
+Object.assign(window, { cornerstone: { state: () => game, stage, tapTile, city: () => city(game), play, endTurn, connect } });
 
 if ('serviceWorker' in navigator && import.meta.env.PROD) addEventListener('load', () => void navigator.serviceWorker.register('./sw.js').catch(() => undefined));

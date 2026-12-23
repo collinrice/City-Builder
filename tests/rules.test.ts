@@ -1,36 +1,47 @@
 import { describe, expect, it } from 'vitest';
-import { STYLE, playTurn } from '../src/game/ai';
-import { HOMES, IDEA, IDEAS, INFO, KINDS, LEVELS, MAPS, MAYOR, MAYORS, TILES, TURNS, type Kind } from '../src/game/content';
-import { explainPlace } from '../src/game/explain';
-import { SIZES, newGame } from '../src/game/mapgen';
+import { HOMES, IDEA, IDEAS, INFO, KINDS, LEVELS, MAPS, MAYOR, MAYORS, STAGE, TOWNS, TURNS, WIDE, type Kind } from '../src/game/content';
+import { describe as about, explainPlace } from '../src/game/explain';
+import { SIZE, VILLAGES, newGame } from '../src/game/mapgen';
 import { seeded } from '../src/game/random';
-import { HALL_COINS, act, allowed, around, canPlace, city, costOf, earns, happiness, ideaCost, levelFor, nextTurn, preview, score, settle, suits, type State, type Tile } from '../src/game/rules';
+import {
+  CAPITAL_COINS, act, allowed, around, canPlace, city, costOf, deadline, earns, endTurn, firstTarget, happiness, ideaCost, landOf, levelFor, offers, pickPerk, pickTarget, preview, progress, roadPrice, roadTo, score, sides, suits,
+  type State, type Tile,
+} from '../src/game/rules';
 import { sound } from '../src/game/save';
+import { TASTES, playGame, playTurn } from '../tools/bot';
 
-/** An empty, fully owned meadow for trying out rules. */
-function meadow(size = 7): State {
-  const tile = (): Tile => ({ ground: 'grass', feature: null, owner: 0, kind: null, level: 0 });
-  const player = { mayor: 'marlow' as const, human: true, coins: 1000, ideas: [...IDEAS], seen: '1'.repeat(size * size), history: [] };
-  return { seed: 1, map: 'river', level: 'easy', size, tiles: Array.from({ length: size * size }, tile), players: [player, { ...player, mayor: 'juno', ideas: [] }], turn: 1, done: false };
+/** A meadow with a capital in the middle that owns the 24 tiles around it, and a free village on the right. */
+const N = 13;
+const HALL = 6 * N + 4;
+const OTHER = 6 * N + 10;
+function meadow(): State {
+  const tile = (): Tile => ({ ground: 'grass', feature: null, town: -1, kind: null, level: 0, road: false });
+  const s: State = {
+    seed: 1, map: 'river', level: 'easy', mayor: 'marlow', size: N, tiles: Array.from({ length: N * N }, tile), coins: 1000, ideas: [...IDEAS], gifts: 0, seen: '1'.repeat(N * N), history: [], turn: 1,
+    towns: [{ at: HALL, name: 'Home', joined: true, level: 1, perks: [] }, { at: OTHER, name: 'Away', joined: false, level: 1, perks: [] }],
+    target: { goal: 'residents', amount: 1, reward: { coins: 10 } }, offer: null, picks: [], met: [], done: false, lost: false,
+  };
+  for (const [n, at, reach] of [[0, HALL, 2], [1, OTHER, 1]]) for (const j of [at, ...around(N, at, reach)]) s.tiles[j].town = n;
+  s.tiles[HALL].kind = s.tiles[OTHER].kind = 'hall';
+  return s;
 }
-const MID = 24;
+/** A tile of the capital with 8 neighbors that are not the hall... except one corner. */
+const MID = HALL + N + 1;
+const NEAR = around(N, MID).filter((i) => i !== HALL);
 const put = (s: State, i: number, kind: Kind, level = kind === 'home' ? 1 : 0) => Object.assign(s.tiles[i], { kind, level });
-const NEAR = around(7, MID);
 
 describe('what the rules say', () => {
-  /** The numbers in a building's text, in order. */
   const said = (k: Kind) => [...INFO[k].rule.matchAll(/([+-])\[(\d+)/g)].map((m) => Number(m[1] + m[2]));
 
-  it('homes gain or lose what each building promises', () => {
-    for (const [kind, reach] of [['park', 1], ['shop', 1], ['market', 1], ['mine', 1], ['factory', 1], ['power', 1], ['school', 2], ['theater', 2], ['conservatory', 2]] as const) {
-      const s = meadow();
-      const before = happiness(s, MID);
-      put(s, MID + reach, kind);
-      const change = happiness(s, MID) - before;
-      expect(said(kind), kind).toContain(change);
-      put(s, MID + reach, 'hall');
-      put(s, MID + reach + 1, kind);
-      if (MID + reach + 1 < 28) expect(happiness(s, MID), `${kind} out of reach`).toBe(before);
+  it('homes gain or lose what each building promises, exactly as far as it says', () => {
+    const home = HALL - 2;
+    const at = { near: home + N, far: HALL + 2, other: OTHER - 1 };
+    for (const kind of ['park', 'shop', 'market', 'mine', 'factory', 'school', 'theater'] as const) {
+      const change = (i: number) => { const s = meadow(); put(s, home, 'home'); put(s, i, kind); return happiness(s, home); };
+      expect(said(kind), kind).toContain(change(at.near));
+      expect(change(at.far), `${kind} across town`).toBe(INFO[kind].reach === 'town' ? change(at.near) : 0);
+      expect(change(at.other), `${kind} in another town`).toBe(0);
+      expect(INFO[kind].rule).toMatch(INFO[kind].reach === 'town' ? /in its town/ : /8 tiles/);
     }
   });
 
@@ -39,193 +50,232 @@ describe('what the rules say', () => {
     put(s, MID, 'shop');
     NEAR.slice(0, 3).forEach((i) => put(s, i, 'home'));
     expect(earns(s, MID)).toBe(3 * said('shop')[0]);
-    put(s, NEAR[4], 'power');
-    expect(earns(s, MID)).toBe(3 + said('power')[0]);
-    put(s, NEAR[5], 'power');
-    expect(earns(s, MID), 'a second plant adds nothing').toBe(4);
-
+    for (const [kind, a, b] of [['factory', 'mine', 'lumber'], ['market', 'farm', 'harbor']] as const) {
+      const f = meadow();
+      put(f, MID, kind);
+      put(f, NEAR[0], a);
+      put(f, NEAR[1], b);
+      put(f, NEAR[2], 'home');
+      expect(earns(f, MID), kind).toBe(2 * said(kind)[0]);
+      expect(earns(f, NEAR[0]), a).toBe(said(a)[0]);
+      expect(earns(f, NEAR[1]), b).toBe(said(b)[0]);
+    }
     const f = meadow();
-    put(f, MID, 'factory');
-    put(f, NEAR[0], 'mine');
-    put(f, NEAR[1], 'lumber');
-    expect(earns(f, MID)).toBe(2 * said('factory')[0]);
-    expect(earns(f, NEAR[0])).toBe(said('mine')[0]);
-    put(f, NEAR[2], 'farm');
-    expect(earns(f, NEAR[2])).toBe(said('farm')[0]);
-    put(f, NEAR[3], 'hall');
-    expect(earns(f, NEAR[3])).toBe(HALL_COINS);
-    expect(said('hall')[0]).toBe(HALL_COINS);
-    for (const k of ['lighthouse', 'conservatory'] as const) {
-      put(f, NEAR[4], k);
-      expect(said(k)).toContain(earns(f, NEAR[4]));
-    }
-  });
-
-  it('texts name exactly the tiles that are claimed or affected', () => {
-    const far = (i: number) => Math.max(Math.abs((i % 7) - 3), Math.abs(Math.floor(i / 7) - 3));
-    for (const kind of KINDS) {
-      const { claims, reach, rule } = INFO[kind];
-      const wild = meadow();
-      wild.tiles.forEach((t, i) => { if (i !== MID) t.owner = -1; });
-      if (kind !== 'hall') expect(preview(wild, 0, MID, kind).claims.length, `${kind} claims`).toBe(TILES[claims]);
-      // Put every other thing at every distance, and see how far away anything still changes
-      let seen = 0;
-      const others: ((t: Tile) => void)[] = [
-        ...KINDS.map((k) => (t: Tile) => { t.kind = k; t.level = k === 'home' ? 1 : 0; }),
-        ...(['fish', 'wonder', 'forest'] as const).map((f) => (t: Tile) => { t.feature = f; }), (t: Tile) => { t.ground = 'water'; },
-      ];
-      for (const change of others) for (const i of [MID + 1, MID + 2, MID + 3, MID + 8, MID + 16, MID + 24]) {
-        const s = meadow();
-        put(s, MID, kind);
-        change(s.tiles[i]);
-        if (change === others.at(-2)) change(s.tiles[around(7, i).find((j) => far(j) === far(i))!]);
-        const both = [earns(s, MID), happiness(s, MID), earns(s, i), happiness(s, i)];
-        const alone = structuredClone(s);
-        Object.assign(alone.tiles[i], { kind: null, level: 0, feature: null, ground: 'grass' });
-        if (change === others.at(-2)) alone.tiles.forEach((t) => (t.feature = null));
-        const without = structuredClone(s);
-        Object.assign(without.tiles[MID], { kind: null, level: 0 });
-        const mine = kind === 'home' ? happiness(alone, MID) !== both[1] : earns(alone, MID) !== both[0];
-        const other = s.tiles[i].kind === 'home' ? happiness(without, i) !== both[3] : !!s.tiles[i].kind && earns(without, i) !== both[2];
-        // A power plant two tiles from a shop is the plant's reach, not the shop's
-        const longer = s.tiles[i].kind && INFO[s.tiles[i].kind!].reach > reach;
-        if ((mine || other) && !longer) seen = Math.max(seen, far(i));
-      }
-      if (reach) expect(rule, kind).toContain(`${TILES[reach]} tiles`);
-      // Farms and the like do nothing by themselves; the buildings that count them say so
-      if (reach) expect(seen, `${kind} reach`).toBe(reach);
-      if (claims && kind !== 'outpost' && kind !== 'lighthouse') expect(rule, kind).toMatch(/Claims all/);
-      if (claims) expect(rule, kind).toContain(claims === 1 ? '8 tiles' : '24');
-    }
-  });
-
-  it('only your own buildings count', () => {
-    const s = meadow();
-    put(s, MID, 'home');
-    put(s, NEAR[0], 'park');
-    expect(happiness(s, MID)).toBe(2);
-    s.tiles[NEAR[0]].owner = 1;
-    expect(happiness(s, MID)).toBe(0);
+    put(f, MID, 'harbor');
+    NEAR.slice(0, 2).forEach((i) => { f.tiles[i].ground = 'water'; f.tiles[i].feature = 'fish'; });
+    expect(earns(f, MID)).toBe(3);
+    put(f, MID, 'lumber');
+    NEAR.slice(0, 5).forEach((i) => (f.tiles[i].feature = 'forest'));
+    expect(earns(f, MID)).toBe(3);
+    f.towns[0].level = 4;
+    expect(earns(f, HALL)).toBe(4 + CAPITAL_COINS);
+    expect(earns(f, OTHER), 'a free village pays nothing').toBe(0);
   });
 });
 
-describe('homes', () => {
-  it('grow one step a turn, as far as happiness and ideas allow', () => {
+describe('homes and towns', () => {
+  it('homes grow one step a turn, as far as happiness and ideas allow', () => {
     const s = meadow();
     put(s, MID, 'home');
     NEAR.slice(0, 5).forEach((i) => put(s, i, 'park'));
-    const levels = [1, 2, 3, 4].map(() => { settle(s, 0); return s.tiles[MID].level; });
+    const levels = [1, 2, 3, 4].map(() => { endTurn(s); s.picks = []; return s.tiles[MID].level; });
     expect(levels).toEqual([2, 3, 4, 4]);
     expect(levelFor(99, [])).toBe(2);
     expect(levelFor(HOMES[2].needs, ['masonry'])).toBe(3);
-    NEAR.slice(0, 5).forEach((i) => put(s, i, 'factory'));
-    settle(s, 0);
-    expect(s.tiles[MID].level).toBe(3);
+  });
+
+  it('a town levels up once it has the residents, offers a reward, and grows its land', () => {
+    const s = meadow();
+    for (const i of around(N, HALL, 2)) if (!around(N, HALL).includes(i)) s.tiles[i].town = -1;
+    around(N, HALL).slice(0, 6).forEach((i) => put(s, i, 'home', 2));
+    around(N, HALL).slice(6).forEach((i) => put(s, i, 'school'));
+    expect(landOf(s, 0)).toHaveLength(8);
+    endTurn(s);
+    expect(s.towns[0].level).toBe(2);
+    expect(s.picks).toEqual([{ town: 0, level: 2 }]);
+    expect(allowed(s, { do: 'learn', idea: 'steel' }), 'the reward comes first').toBe(false);
+    const { coins } = s;
+    pickPerk(s, 0);
+    expect(s.coins - coins).toBe(TOWNS[1].perks![0].coins);
+    endTurn(s);
+    expect(s.towns[0].level).toBe(WIDE);
+    expect(landOf(s, 0)).toHaveLength(20);
+    const home = around(N, HALL)[0];
+    const happy = happiness(s, home);
+    pickPerk(s, 1);
+    expect(happiness(s, home) - happy).toBe(TOWNS[2].perks![1].joy);
+  });
+});
+
+describe('roads', () => {
+  it('cost what they say, take the shortest way, and bring the village with its land', () => {
+    const s = meadow();
+    const road = roadTo(s, 1)!;
+    expect(road.path.filter((i) => s.tiles[i].town < 0)).toHaveLength(2);
+    expect(road.price).toBe(2 * roadPrice(s));
+    [HALL, ...road.path, OTHER].reduce((a, b) => { expect(sides(N, a)).toContain(b); return b; });
+    const spot = OTHER + 1;
+    expect(canPlace(s, spot, 'home')).toBe(false);
+    act(s, { do: 'road', town: 1 });
+    expect(s.coins).toBe(1000 - road.price);
+    expect(canPlace(s, spot, 'home')).toBe(true);
+    expect(roadTo(s, 1)).toBeNull();
+    expect(roadPrice(s)).toBeGreaterThan(road.price / 2);
+  });
+
+  it('need Engineering to cross water', () => {
+    const s = meadow();
+    for (let y = 0; y < N; y++) s.tiles[y * N + 7].ground = 'water';
+    s.ideas = [];
+    expect(roadTo(s, 1)).toBeNull();
+    s.ideas = ['engineering'];
+    expect(roadTo(s, 1)!.price).toBe(3 * roadPrice(s));
+  });
+});
+
+describe('targets', () => {
+  it('are checked on their turn: met gives the reward and a choice, missed ends the game', () => {
+    for (const ok of [true, false]) {
+      const s = meadow();
+      put(s, MID, 'home');
+      s.ideas = ['farming'];
+      s.target = { goal: 'residents', amount: ok ? 2 : 50, reward: { idea: true } };
+      for (let t = 1; t < STAGE; t++) { expect(endTurn(s).target).toBeNull(); expect(deadline(s)).toBe(STAGE); }
+      expect(endTurn(s).target!.met).toBe(ok);
+      expect(s.done).toBe(!ok);
+      expect(s.lost).toBe(!ok);
+      expect(s.gifts).toBe(ok ? 1 : 0);
+      if (!ok) continue;
+      expect(s.offer).toHaveLength(2);
+      expect(allowed(s, { do: 'place', at: NEAR[0], kind: 'home' })).toBe(false);
+      pickTarget(s, 1);
+      expect(allowed(s, { do: 'place', at: NEAR[0], kind: 'home' })).toBe(true);
+    }
+  });
+
+  it('always offer two different things that are still to do', () => {
+    for (let seed = 1; seed <= 12; seed++) for (const level of LEVELS) {
+      const s = newGame({ mayor: MAYORS[seed % 4], level, map: MAPS[seed % 4], seed });
+      expect(s.target).toEqual(firstTarget(level));
+      const random = seeded(seed);
+      while (!s.done) {
+        playTurn(s, TASTES.balanced, random);
+        for (const stage of [1, 2, 3]) {
+          const [a, b] = offers(s, stage);
+          expect(a.goal).not.toBe(b.goal);
+          for (const t of [a, b]) {
+            expect(progress(t.goal, city(s))).toBeLessThan(t.amount);
+            if (t.goal === 'towns') expect(t.amount).toBeLessThanOrEqual(VILLAGES);
+          }
+        }
+        endTurn(s);
+      }
+    }
   });
 });
 
 describe('actions', () => {
   it('refuses what is not allowed, and changes nothing', () => {
-    const s = newGame({ mayor: 'marlow', rivals: 1, level: 'easy', map: 'river', seed: 3 });
+    const s = newGame({ mayor: 'marlow', level: 'easy', map: 'river', seed: 3 });
     const before = JSON.stringify(s);
-    const theirs = s.tiles.findIndex((t) => t.owner === 1 && !t.kind);
-    const free = s.tiles.findIndex((t) => t.owner === -1);
-    for (const at of [theirs, free]) expect(act(s, 0, { do: 'place', at, kind: 'home' })).toBeNull();
-    const own = s.tiles.findIndex((t) => t.owner === 0 && suits(t, 'home'));
-    expect(act(s, 0, { do: 'place', at: own, kind: 'factory' })).toBeNull();
-    expect(act(s, 0, { do: 'learn', idea: 'steel' })).toBeNull();
-    expect(act(s, 0, { do: 'clear', at: s.tiles.findIndex((t) => t.owner === 0 && t.kind === 'hall') })).toBeNull();
+    const theirs = s.tiles.findIndex((t) => t.town > 0 && suits(t, 'home'));
+    const free = s.tiles.findIndex((t) => t.town === -1 && suits(t, 'home'));
+    for (const at of [theirs, free]) expect(act(s, { do: 'place', at, kind: 'home' })).toBeNull();
+    const own = s.tiles.findIndex((t) => t.town === 0 && suits(t, 'home'));
+    expect(act(s, { do: 'place', at: own, kind: 'factory' })).toBeNull();
+    expect(act(s, { do: 'learn', idea: 'steel' })).toBeNull();
+    expect(act(s, { do: 'clear', at: s.towns[0].at })).toBeNull();
+    expect(act(s, { do: 'road', town: 0 })).toBeNull();
     expect(JSON.stringify(s)).toBe(before);
   });
 
   it('a preview changes nothing and matches what then happens', () => {
     const random = seeded(8);
     for (let seed = 1; seed <= 12; seed++) {
-      const s = newGame({ mayor: 'sorrel', rivals: 1, level: 'hard', map: MAPS[seed % 4], seed });
-      for (let t = 0; t < 14; t++) { s.players.forEach((_, p) => { playTurn(s, p, STYLE.normal, random); settle(s, p); }); nextTurn(s); }
-      s.players[0].coins = 999;
-      s.players[0].ideas = [...IDEAS];
+      const s = newGame({ mayor: 'sorrel', level: 'easy', map: MAPS[seed % 4], seed });
+      s.target.amount = 0;
+      for (let t = 0; t < 14 && !s.done; t++) { playTurn(s, TASTES.balanced, random); if (s.turn % STAGE === 0) s.target = { goal: 'towns', amount: 1, reward: {} }; endTurn(s); }
+      s.picks = [];
+      s.offer = null;
+      s.coins = 999;
+      s.ideas = [...IDEAS];
+      s.tiles.forEach((_, i) => { if (s.seen[i] === '1') { const a = about(s, i); expect(a.title + a.text).not.toMatch(/undefined|NaN/); } });
       for (const kind of KINDS) {
-        const at = s.tiles.findIndex((_, i) => canPlace(s, 0, i, kind));
+        const at = s.tiles.findIndex((_, i) => canPlace(s, i, kind));
         if (at < 0) continue;
         const before = JSON.stringify(s);
-        const v = preview(s, 0, at, kind);
-        expect(explainPlace(s, 0, kind, v)).not.toMatch(/undefined|NaN/);
+        const v = preview(s, at, kind);
+        expect(explainPlace(s, kind, v)).not.toMatch(/undefined|NaN/);
         expect(JSON.stringify(s)).toBe(before);
-        const [trade, coins] = [city(s, 0).trade, s.players[0].coins];
-        const ruins = v.claims.filter((i) => s.tiles[i].feature === 'ruin').length;
-        const done = act(s, 0, { do: 'place', at, kind })!;
-        expect(done.claimed).toEqual(v.claims);
-        expect(city(s, 0).trade - trade, kind).toBe(v.coins);
-        expect(coins - s.players[0].coins).toBe(v.cost - ruins * 8);
+        const { income } = city(s);
+        const { coins } = s;
+        const homes = v.effects.filter((e) => e.happy).map((e) => [e, happiness(s, e.at)] as const);
+        expect(act(s, { do: 'place', at, kind })).not.toBeNull();
+        expect(city(s).income - income, kind).toBe(v.coins);
+        expect(coins - s.coins).toBe(v.cost);
+        for (const [e, h] of homes) expect(happiness(s, e.at) - h).toBe(e.happy);
       }
     }
   });
 
   it('prices rise with each building and idea', () => {
     const s = meadow();
-    const [home, idea] = [costOf(s, 0, 'home'), ideaCost({ ...s.players[0], ideas: ['farming'] }, 'mining')];
-    put(s, 0, 'home');
-    expect(costOf(s, 0, 'home')).toBeGreaterThan(home);
-    expect(ideaCost({ ...s.players[0], ideas: ['farming', 'markets'] }, 'mining')).toBeGreaterThan(idea);
+    s.ideas = ['farming'];
+    const [home, idea] = [costOf(s, 'home'), ideaCost(s, 'mining')];
+    put(s, MID, 'home');
+    s.ideas.push('markets');
+    expect(costOf(s, 'home')).toBeGreaterThan(home);
+    expect(ideaCost(s, 'mining')).toBeGreaterThan(idea);
+    s.gifts = 1;
+    expect(ideaCost(s, 'mining')).toBe(0);
   });
 });
 
 describe('maps', () => {
-  it('give everyone a fair start, the same way every time', () => {
-    for (const map of MAPS) for (let seed = 1; seed <= 150; seed++) {
-      const rivals = 1 + (seed % 3);
-      const setup = { mayor: MAYORS[seed % 4], rivals, level: LEVELS[0], map, seed };
+  for (const map of MAPS) it(`${map} gives a fair start, the same way every time`, () => {
+    for (let seed = 1; seed <= 100; seed++) {
+      const setup = { mayor: MAYORS[seed % 4], level: LEVELS[0], map, seed };
       const s = newGame(setup);
-      expect(s.size).toBe(SIZES[rivals]);
+      expect(s.size).toBe(SIZE);
       expect(sound(s)).toBe(true);
-      expect(JSON.stringify(newGame(setup))).toBe(JSON.stringify(s));
-      expect(new Set(s.players.map((p) => p.mayor)).size).toBe(rivals + 1);
-      s.players.forEach((player, p) => {
-        expect(player.ideas).toEqual([MAYOR[player.mayor].idea]);
-        const hall = s.tiles.findIndex((t) => t.owner === p && t.kind === 'hall');
-        expect(hall).toBeGreaterThanOrEqual(0);
-        expect(s.tiles.some((t, i) => canPlace(s, p, i, 'home') && t.owner === p), `${map} ${seed} has room for a home`).toBe(true);
-        const near = around(s.size, hall, 2).map((i) => s.tiles[i].feature);
-        for (const f of ['forest', 'soil', 'ore']) expect(near.filter((x) => x === f).length, `${map} ${seed} ${f}`).toBeGreaterThan(1);
-      });
+      if (seed <= 20) expect(JSON.stringify(newGame(setup))).toBe(JSON.stringify(s));
+      expect(s.ideas).toEqual([MAYOR[s.mayor].idea]);
+      expect(s.towns).toHaveLength(VILLAGES);
+      expect(s.tiles.filter((_, i) => canPlace(s, i, 'home')).length, `${seed} has room`).toBeGreaterThanOrEqual(3);
+      const roads = s.towns.flatMap((_, n) => { const r = n ? roadTo(s, n) : null; return r ? [r.price] : []; });
+      expect(roads.length, `${seed} has roads to choose from`).toBeGreaterThanOrEqual(2);
+      expect(Math.min(...roads), `${seed} has a road it can pay for soon`).toBeLessThanOrEqual(20);
     }
   });
 });
 
-describe('rivals', () => {
-  it('finish whole games by the rules on every map and level', () => {
-    for (const map of MAPS) for (const level of LEVELS) {
-      const s = newGame({ mayor: 'flint', rivals: 2, level, map, seed: 77 });
-      const random = seeded(5);
-      while (!s.done) {
-        s.players.forEach((_, p) => {
-          const copy = structuredClone(s);
-          const moves = playTurn(s, p, STYLE[level], random);
-          // Replaying the same moves one by one must be allowed, and end the same way
-          for (const m of moves) { expect(allowed(copy, p, m)).toBe(true); act(copy, p, m); }
-          expect(copy).toEqual(s);
-          expect(s.players[p].coins).toBeGreaterThanOrEqual(0);
-          settle(s, p);
-        });
-        nextTurn(s);
-      }
-      expect(s.turn).toBe(TURNS);
-      expect(s.tiles.filter((t) => t.kind === 'hall')).toHaveLength(3);
-      s.players.forEach((_, p) => expect(score(s, p).total).toBeGreaterThan(100));
-      expect(sound(s)).toBe(true);
-    }
-  });
+it('whole games follow the rules on every map and level', () => {
+  for (const map of MAPS) for (const level of LEVELS) {
+    let copy: State | null = null;
+    const { s, total } = playGame({ mayor: 'flint', level, map, seed: 77 }, TASTES.balanced, (now) => {
+      expect(now.coins).toBeGreaterThanOrEqual(0);
+      expect(sound(JSON.parse(JSON.stringify(now)))).toBe(true);
+      copy = null;
+    }, (now, a) => {
+      // The same move on a copy must be allowed, and end the same way
+      if (copy) expect(copy).toEqual(now);
+      copy = structuredClone(now);
+      expect(allowed(copy, a)).toBe(true);
+      act(copy, a);
+    }, true);
+    expect(s.turn).toBe(TURNS);
+    expect(s.tiles.filter((t) => t.kind === 'hall')).toHaveLength(VILLAGES);
+    expect(total).toBe(score(s).total);
+    expect(total).toBeGreaterThan(100);
+  }
 });
 
-describe('saved games', () => {
-  it('are refused when damaged', () => {
-    const s = newGame({ mayor: 'juno', rivals: 1, level: 'easy', map: 'desert', seed: 1 });
-    expect(sound(JSON.parse(JSON.stringify(s)))).toBe(true);
-    expect(sound(null)).toBe(false);
-    expect(sound({ ...s, tiles: s.tiles.slice(1) })).toBe(false);
-    expect(sound({ ...s, tiles: s.tiles.map((t, i) => (i ? t : { ...t, kind: 'castle' as Kind })) })).toBe(false);
-  });
+it('damaged saved games are refused', () => {
+  const s = newGame({ mayor: 'juno', level: 'easy', map: 'desert', seed: 1 });
+  expect(sound(JSON.parse(JSON.stringify(s)))).toBe(true);
+  expect(sound(null)).toBe(false);
+  expect(sound({ ...s, tiles: s.tiles.slice(1) })).toBe(false);
+  expect(sound({ ...s, tiles: s.tiles.map((t, i) => (i ? t : { ...t, kind: 'castle' as Kind })) })).toBe(false);
 });
 
 it('every idea after the first row builds on one that exists', () => {

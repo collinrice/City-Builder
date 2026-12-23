@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { MAYOR, type MapType } from '../game/content';
-import type { State, Tile } from '../game/rules';
+import { mine as yours, type State, type Tile } from '../game/rules';
 import { Kit, ball, box, cone, cyl } from './kit';
 import { palm, tree } from './models';
 
@@ -24,6 +24,7 @@ const EARTH_SAND = rgb('#cf9f62');
 const BEACH = rgb('#f6e2ac');
 const FOAM = rgb('#d3f3f6');
 const DEEP_WATER = rgb('#2f8fc9');
+const FREE = rgb('#ffffff');
 
 export const isWater = (t: Tile | undefined) => t?.ground === 'water';
 export const groundHeight = (t: Tile) => (t.ground === 'water' ? SEA : 0);
@@ -105,6 +106,39 @@ function block(mask: number, size: number, top: number, radius: number) {
 
 const once = <T>(make: () => T) => { let v: T | undefined; return () => (v ??= make()); };
 const kit = (fill: (k: Kit) => void) => once(() => { const k = new Kit(0.18, 0.15); fill(k); return k.build().body; });
+
+/** A road piece with an arm towards every side it joins (bits: -x, +x, -z, +z). Over water it is a wooden bridge. */
+const roads = new Map<number, THREE.BufferGeometry>();
+function road(mask: number, bridge: boolean) {
+  const key = mask * 2 + (bridge ? 1 : 0);
+  let g = roads.get(key);
+  if (g) return g;
+  const k = new Kit(0);
+  const W = 0.3;
+  const [y, h] = bridge ? [0.0, 0.035] : [-0.002, 0.016];
+  const arms = [[1, -1, 0], [2, 1, 0], [4, 0, -1], [8, 0, 1]].filter(([bit]) => mask & bit);
+  k.add(cyl(W / 2, W / 2, h, 12), bridge ? '#b98550' : '#d8cdb8', { at: [0, y, 0] });
+  for (const [, x, z] of arms) {
+    const L = 0.5;
+    k.add(box(x ? L : W, h, z ? L : W), bridge ? '#b98550' : '#d8cdb8', { at: [(x * L) / 2, y, (z * L) / 2] });
+    if (!bridge) { for (const t of [0.14, 0.36]) k.add(box(x ? 0.1 : 0.022, 0.004, z ? 0.1 : 0.022), '#ffffff', { at: [x * t, y + h, z * t] }); continue; }
+    for (const side of [-1, 1]) {
+      k.add(box(x ? L : 0.025, 0.05, z ? L : 0.025), '#8a5c34', { at: [(x * L) / 2 + (z ? side * W * 0.46 : 0), y + h, (z * L) / 2 + (x ? side * W * 0.46 : 0)] });
+      k.add(cyl(0.025, 0.025, 0.14, 6), '#74502f', { at: [x * 0.36 + (z ? side * W * 0.4 : 0), -0.13, z * 0.36 + (x ? side * W * 0.4 : 0)] });
+    }
+  }
+  g = k.build().body;
+  roads.set(key, g);
+  return g;
+}
+function roadMask(s: State, x: number, y: number) {
+  const joins = (a: number, b: number) => {
+    if (a < 0 || b < 0 || a >= s.size || b >= s.size) return false;
+    const t = s.tiles[b * s.size + a];
+    return t.road || (!!t.kind && yours(s, b * s.size + a) && t.ground !== 'water' && t.kind !== 'mine');
+  };
+  return (joins(x - 1, y) ? 1 : 0) | (joins(x + 1, y) ? 2 : 0) | (joins(x, y - 1) ? 4 : 0) | (joins(x, y + 1) ? 8 : 0);
+}
 
 const pine = (k: Kit, x: number, z: number, s: number, c: string) => {
   k.add(cyl(0.02 * s, 0.028 * s, 0.1 * s, 5), '#83593f', { at: [x, 0, z] });
@@ -257,8 +291,8 @@ export class Terrain {
   }
 
   /** Brings the land up to date. Only the parts that changed are built again. */
-  sync(s: State, viewer: number, hidden: (i: number) => boolean, instantly = false) {
-    const seen = s.players[viewer].seen;
+  sync(s: State, hidden: (i: number) => boolean, instantly = false) {
+    const { seen } = s;
     if (this.size !== s.size || instantly) {
       this.size = s.size;
       for (const c of this.chunks.values()) for (const m of [c.mesh, c.sea]) { m.removeFromParent(); m.geometry.dispose(); }
@@ -287,7 +321,7 @@ export class Terrain {
     for (let y = cy - 1; y <= cy + CHUNK; y++) for (let x = cx - 1; x <= cx + CHUNK; x++) {
       if (x < 0 || y < 0 || x >= n || y >= n) continue;
       const t = s.tiles[y * n + x];
-      key += seen[y * n + x] === '1' ? t.ground[0] + (t.feature?.[1] ?? '') + t.owner + (t.kind && !hidden(y * n + x) ? 'k' : '') : '?';
+      key += seen[y * n + x] === '1' ? t.ground[0] + (t.feature?.[1] ?? '') + t.town + (yours(s, y * n + x) ? 'm' : '') + (t.road ? 'r' : '') + (t.kind && !hidden(y * n + x) ? 'k' : '') : '?';
       key += ',';
     }
     const id = cy * 100 + cx;
@@ -320,6 +354,7 @@ export class Terrain {
     if (t.ground === 'water') {
       seaAt.push(i);
       out.add(block(0, 1, SEA - 0.012, 0), wx, wz, { paint: () => DEEP_WATER });
+      if (t.road && !t.kind) out.add(road(roadMask(s, x, y), true), wx, wz);
       return;
     }
     const [l, r, u, d] = [get(x - 1, y), get(x + 1, y), get(x, y - 1), get(x, y + 1)].map(isWater);
@@ -327,11 +362,11 @@ export class Terrain {
     const shade = (x + y) % 2;
     const built = !!t.kind && !hidden && t.kind !== 'mine';
     let top = t.ground === 'sand' ? SAND[shade] : rgb(GRASS[s.map][shade]);
-    if (t.ground === 'mountain') top = mix(ROCK, t.owner >= 0 ? top : rgb(GRASS[s.map][shade]), s.map === 'desert' ? 0 : 0.35);
+    if (t.ground === 'mountain') top = mix(ROCK, yours(s, i) ? top : rgb(GRASS[s.map][shade]), s.map === 'desert' ? 0 : 0.35);
     if (s.map === 'desert' && t.ground === 'mountain') top = SAND[shade];
     if (t.feature === 'soil' && !built) top = SOIL[shade];
     if (built) top = STREET;
-    if (t.owner >= 0) top = mix(top, rgb(MAYOR[s.players[t.owner].mayor].color), built ? 0.1 : 0.13);
+    if (yours(s, i)) top = mix(top, rgb(MAYOR[s.mayor].color), built ? 0.1 : 0.13);
     const side = t.ground === 'sand' ? EARTH_SAND : EARTH;
     out.add(block(mask, 1, 0, 0.32), wx, wz, { paint: (ny) => (ny > 0.5 ? top : side) });
     if (l || r || u || d) {
@@ -342,6 +377,11 @@ export class Terrain {
       seaAt.push(i);
     }
     if (built || t.kind) return;
+    if (t.road) {
+      out.add(road(roadMask(s, x, y), false), wx, wz);
+      if (t.feature === 'forest') for (const [a, b] of [[-0.32, -0.32], [0.32, -0.32], [-0.32, 0.32], [0.32, 0.32]]) out.add(FOREST[s.map][a > 0 ? 1 : 0](), wx + a, wz + b, { scale: 0.36 });
+      return;
+    }
     const turn = ((x * 7 + y * 13) % 4) * (Math.PI / 2);
     if (t.feature === 'forest') out.add(FOREST[s.map][(x + y * 3) % 2](), wx, wz);
     else if (t.feature === 'soil') out.add(soil(), wx, wz);
@@ -352,30 +392,30 @@ export class Terrain {
     else if (t.ground === 'sand' && (x * 5 + y * 3) % 5 === 0) out.add(CACTUS(), wx, wz, { turn });
   }
 
-  /** A line in each city's color around its land. */
+  /** A line around each town's land: in your color, or white where nobody rules yet. */
   private borders(s: State, seen: string) {
-    const key = s.tiles.map((t, i) => (seen[i] === '1' ? t.owner : '-') + (t.ground === 'water' ? 'w' : '')).join('');
+    const key = s.tiles.map((t, i) => (seen[i] === '1' ? `${t.town}${yours(s, i) ? 'm' : ''}` : '-') + (t.ground === 'water' ? 'w' : '')).join('');
     if (key === this.borderKey) return;
     this.borderKey = key;
     const n = s.size;
     const m = new Merger();
     const IN = 0.05;
     const W = 0.055;
-    const mine = (x: number, y: number, o: number) => x >= 0 && y >= 0 && x < n && y < n && s.tiles[y * n + x].owner === o;
+    const mine = (x: number, y: number, o: number) => x >= 0 && y >= 0 && x < n && y < n && s.tiles[y * n + x].town === o;
     const strip = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2).toNonIndexed();
     s.tiles.forEach((t, i) => {
-      if (t.owner < 0 || seen[i] !== '1') return;
+      if (t.town < 0 || seen[i] !== '1') return;
       const x = i % n;
       const y = Math.floor(i / n);
-      const c = rgb(MAYOR[s.players[t.owner].mayor].color);
+      const c = yours(s, i) ? rgb(MAYOR[s.mayor].color) : FREE;
       const { x: wx, z: wz } = this.at(i);
       for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-        if (mine(x + dx, y + dy, t.owner)) continue;
+        if (mine(x + dx, y + dy, t.town)) continue;
         // How far the line runs each way: short at outer corners, long at inner ones
         const end = (side: number) => {
           const [ax, ay] = dx ? [0, side] : [side, 0];
-          if (!mine(x + ax, y + ay, t.owner)) return 0.5 - IN + W / 2;
-          return mine(x + ax + dx, y + ay + dy, t.owner) ? 0.5 + IN + W / 2 : 0.5;
+          if (!mine(x + ax, y + ay, t.town)) return 0.5 - IN + W / 2;
+          return mine(x + ax + dx, y + ay + dy, t.town) ? 0.5 + IN + W / 2 : 0.5;
         };
         const a = end(-1);
         const b = end(1);

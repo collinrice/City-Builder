@@ -33,6 +33,8 @@ const PATHS = {
   lock: '<rect x="5" y="10.500" width="14" height="10" rx="2.500" fill="currentColor"/><path d="M8 11V8a4 4 0 0 1 8 0v3" stroke="currentColor" stroke-width="2.400" fill="none"/>',
   next: '<path d="M4.500 12h14M12.500 5.500 19 12l-6.500 6.500" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>',
   wait: '<circle cx="12" cy="12" r="8" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-dasharray="34 20"/>',
+  town: '<path d="M3 20.500V11l5-4 5 4v9.500Z" fill="currentColor"/><path d="M14.500 20.500V6.500L18 3l3.500 3.500v14Z" fill="currentColor"/>',
+  road: '<path d="M8.500 3h7L20 21H4Z" fill="currentColor"/><path d="M12 5.500v3M12 11v3M12 16.500v3" stroke="#0f1922" stroke-width="1.800"/>',
   star: '<path d="m12 2.800 2.800 6 6.500.8-4.800 4.500 1.300 6.500L12 17.400l-5.800 3.200 1.300-6.500L2.700 9.600l6.500-.8Z" fill="currentColor"/>',
   trade: '<path d="M4 20V10.500l5-3v3l5-3v3l6-3.500V20Z" fill="currentColor"/>',
 };

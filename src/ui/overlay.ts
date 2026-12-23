@@ -1,7 +1,7 @@
 import type { Stage } from '../scene/stage';
 
 export interface Badge { at: number; height: number; coins?: number; hearts?: number; /** Show the hearts as an amount, not a change. */ total?: boolean; strong?: boolean }
-export interface Plate { at: number; height: number; name: string; color: string; on: string; you: boolean }
+export interface Plate { at: number; height: number; name: string; color: string; on: string; you: boolean; /** Town level, for your own. */ level?: number; /** How full the bar to the next level is. */ share?: number; /** What a road here costs. */ price?: number; dear?: boolean }
 interface Float { at: number; height: number; text: string; color: string; age: number; wait: number }
 
 const FONT = '"Overpass Variable", system-ui, sans-serif';
@@ -134,11 +134,37 @@ export class Overlay {
   private plate(p: Plate, x: number, y: number) {
     const { g } = this;
     g.font = `750 13px ${FONT}`;
-    const width = g.measureText(p.name).width + 20;
+    const text = g.measureText(p.name).width;
+    const front = p.level ? 19 : 0;
+    const back = p.price ? 19 + g.measureText(String(p.price)).width : 0;
+    const width = text + 20 + front + back;
     const left = x - width / 2;
     if (p.you) this.pill(left - 2, y - 13, width + 4, 26, '#fff');
     this.pill(left, y - 11, width, 22, p.color);
+    if (p.level) {
+      g.fillStyle = '#fff';
+      g.beginPath();
+      g.arc(left + 11, y, 8.5, 0, 7);
+      g.fill();
+      g.fillStyle = '#0f1922';
+      g.textAlign = 'center';
+      g.fillText(String(p.level), left + 11, y + 4.7);
+      g.textAlign = 'left';
+    }
     g.fillStyle = p.on;
-    g.fillText(p.name, left + 10, y + 4.7);
+    g.fillText(p.name, left + 10 + front, y + 4.7);
+    if (p.price) {
+      const at = left + 10 + front + text + 11;
+      g.fillStyle = '#ffbf2b';
+      g.beginPath();
+      g.arc(at, y, 5.5, 0, 7);
+      g.fill();
+      g.fillStyle = p.dear ? '#ff9d96' : p.on;
+      g.fillText(String(p.price), at + 8, y + 4.7);
+    }
+    if (p.share !== undefined) {
+      this.pill(left + 8, y + 15, width - 16, 6, 'rgba(15,25,34,.75)');
+      if (p.share > 0) this.pill(left + 9, y + 16, Math.max(4, (width - 18) * Math.min(1, p.share)), 4, '#7fe3ff');
+    }
   }
 }

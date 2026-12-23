@@ -1,6 +1,6 @@
 # Cornerstone
 
-A turn-based city builder for iPhone, played in portrait. You and one to three rival mayors share a clouded map and race for its land. Place every building by hand, mind what stands next to what, and have the most points after 30 turns. A game takes 15 to 25 minutes, saves after every move, and works offline.
+A turn-based city builder for iPhone, played in portrait. Build roads to villages, place every building by hand, and grow your towns fast enough to meet a new target every 5 turns, for 20 turns. A game saves after every move, and works offline.
 
 ## Put it on an iPhone
 
@@ -15,17 +15,16 @@ After an update, the new version appears the second time the app is opened.
 | Command | What it does |
 | --- | --- |
 | `npm run dev` | Runs the game locally |
-| `npm test` | Checks the rules, maps, rivals and saving |
+| `npm test` | Checks the rules, maps, targets and saving |
 | `npm run build` | Builds the site into `dist/` |
-| `npm run simulate -- 200` | Has rivals play 200 games and prints the balance |
-| `npx vite-node tools/tune.ts 300` | Lets rivals play each other for 300 seconds to find better weights |
+| `npm run simulate -- 48` | Has a test player play 48 games per row and prints how many it wins |
 | `npx vite-node tools/trace.ts 4 2` | Prints game 4 with 2 players, turn by turn |
 
-- `src/game/` holds the rules, maps, rivals and saving. Prices, texts, ideas and mayors are in `content.ts`.
+- `src/game/` holds the rules, maps, targets and saving. Prices, texts, ideas and mayors are in `content.ts`.
 - `src/scene/` draws the map with three.js. Every model is built in code in `models.ts` and `terrain.ts`.
 - `src/ui/` holds the build bar, panels and the numbers on the map.
 - `tools/make-assets.mjs` redraws the app icon and launch screens. `tools/make-demo.ts` makes the city behind the title.
 
-## How the rivals think
+## The test player
 
-Rivals follow the same rules as you, see only what they have explored, and get no extra coins at any difficulty. For every possible move they estimate the points it adds by the last turn, then pick the best for the money. The weights in `src/game/weights.json` come from thousands of games against themselves. Easy and Normal add misjudgment to the same thinking.
+`tools/bot.ts` plays whole games by the same rules as you. It looks one move ahead and can lean towards many towns, few big towns, or money. The amounts that targets ask for (`ASK` in `rules.ts`) were set from its games.

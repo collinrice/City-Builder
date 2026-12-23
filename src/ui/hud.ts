@@ -1,7 +1,7 @@
 /** Everything around the map while playing: numbers on top, the build bar below, and what is picked floating in between. */
-import { IDEAS, INFO, MAYOR, TURNS, type Kind, type Site } from '../game/content';
-import type { About } from '../game/explain';
-import { canLearn, canPlace, catalog, city, costOf, ideaCost, score, unlocked, type State } from '../game/rules';
+import { IDEAS, INFO, TURNS, type Kind, type Site } from '../game/content';
+import { goalText, rewardText, type About } from '../game/explain';
+import { buildable, canLearn, canPlace, city, costOf, deadline, ideaCost, mine, progress, unlocked, type State } from '../game/rules';
 import { el, icon, plural, replay, rich, signed } from './dom';
 import { dress, lookFor, type Pictures } from './panels';
 import { reaches } from './reach';
@@ -9,7 +9,7 @@ import { reaches } from './reach';
 export interface Handlers { pick: (k: Kind) => void; build: () => void; ideas: () => void; end: () => void; menu: () => void; dismiss: () => void }
 
 const NOWHERE: Record<Site, string> = {
-  land: 'You have no free land for it.', shore: 'You have no free tile for it.', soil: 'You own no free fertile soil yet.', forest: 'You own no forest yet.', ore: 'You own no free ore yet.', water: 'You own no open water yet.',
+  land: 'You have no free land for it.', soil: 'You own no free fertile soil yet.', forest: 'You own no forest yet.', ore: 'You own no free ore yet.', water: 'You own no open water yet.',
 };
 
 export class Hud {
@@ -17,7 +17,7 @@ export class Hud {
   private income = el('span.plus');
   private people = el('b.count');
   private turn = el('div.turn');
-  private ranks = el('div.ranks');
+  private goal = el('div.goal', { role: 'status' });
   private bar: HTMLElement;
   private under: HTMLElement;
   private top: HTMLElement;
@@ -30,7 +30,7 @@ export class Hud {
   private tip = el('div.tip', { role: 'status' });
   private toastBox = el('div.toast', { role: 'status' });
   private shown = 0;
-  private goal = 0;
+  private purse = 0;
   private cardFor = new Map<Kind, HTMLElement>();
   private cardsKey = '';
 
@@ -40,7 +40,7 @@ export class Hud {
       el('div.stat', { title: 'Residents' }, icon('people'), this.people),
       this.turn,
       el('button.round', { onclick: on.menu, ariaLabel: 'Menu' }, icon('menu')));
-    this.under = el('div.under', {}, this.ranks, this.tip, this.toastBox);
+    this.under = el('div.under', {}, this.goal, this.tip, this.toastBox);
     this.top = el('header.hud', {}, this.bar, this.under);
     this.ideasButton = el('button.ideas-button', { onclick: on.ideas, ariaLabel: 'Ideas' }, icon('idea'));
     this.endButton = el('button.end-button', { onclick: on.end });
@@ -67,28 +67,34 @@ export class Hud {
 
   /** Counts coins up or down instead of jumping. */
   tick(dt: number) {
-    if (this.shown === this.goal) return;
-    const step = Math.max(12, Math.abs(this.goal - this.shown) * 6) * dt;
-    this.shown = Math.abs(this.goal - this.shown) <= step ? this.goal : this.shown + Math.sign(this.goal - this.shown) * step;
+    if (this.shown === this.purse) return;
+    const step = Math.max(12, Math.abs(this.purse - this.shown) * 6) * dt;
+    this.shown = Math.abs(this.purse - this.shown) <= step ? this.purse : this.shown + Math.sign(this.purse - this.shown) * step;
     this.coins.textContent = String(Math.round(this.shown));
   }
 
-  refresh(s: State, o: { kind: Kind | null; at: number | null; busy: boolean; met: Set<number>; instantly?: boolean }) {
-    const me = s.players[0];
-    dress(this.root, me.mayor);
-    const c = city(s, 0);
-    this.goal = me.coins;
-    if (o.instantly) { this.shown = me.coins; this.coins.textContent = String(me.coins); }
+  refresh(s: State, o: { kind: Kind | null; at: number | null; busy: boolean; instantly?: boolean }) {
+    dress(this.root, s.mayor);
+    const c = city(s);
+    this.purse = s.coins;
+    if (o.instantly) { this.shown = s.coins; this.coins.textContent = String(s.coins); }
     this.income.textContent = signed(c.income);
     this.people.textContent = String(c.residents);
     this.turn.replaceChildren(el('small', {}, 'Turn'), el('span', {}, el('b', {}, String(s.turn)), `/${TURNS}`));
-    const order = s.players.map((p, i) => ({ p, i, points: score(s, i).total })).filter((x) => o.met.has(x.i)).sort((a, b) => b.points - a.points);
-    this.ranks.replaceChildren(...order.map(({ p, i, points }) =>
-      el(`span.rank${i ? '' : '.you'}`, { style: `--c:${MAYOR[p.mayor].color};--o:${MAYOR[p.mayor].on}` }, MAYOR[p.mayor].city, el('b', {}, String(points)))));
+    const now = progress(s.target.goal, c);
+    const { amount } = s.target;
+    const left = deadline(s) - s.turn;
+    // While you choose the next target, the old one is over
+    this.goal.style.display = s.offer ? 'none' : '';
+    this.goal.className = `goal${now >= amount ? ' met' : left === 0 ? ' late' : ''}`;
+    this.goal.replaceChildren(
+      el('div', {}, el('b', {}, goalText(s.target.goal, amount)), el('small', {}, left ? `By the end of turn ${deadline(s)}, for ${rewardText(s.target)}` : `Checked when you end this turn`)),
+      now >= amount ? el('span.state', {}, icon('check')) : el('span.count', {}, `${now}/${amount}`),
+      el('i.bar', {}, el('i', { style: `width:${Math.min(100, (100 * now) / amount)}%` })));
     this.endButton.disabled = o.busy;
     this.ideasButton.disabled = o.busy;
-    this.ideasButton.classList.toggle('rich', IDEAS.some((i) => canLearn(me, i) && ideaCost(me, i) <= me.coins));
-    const end = o.busy ? 'Rivals are building' : s.turn === TURNS ? 'Finish the game' : 'End turn';
+    this.ideasButton.classList.toggle('rich', IDEAS.some((i) => canLearn(s, i) && ideaCost(s, i) <= s.coins));
+    const end = o.busy ? 'Please wait' : s.turn === TURNS ? 'Finish the game' : 'End turn';
     if (this.endButton.ariaLabel !== end) {
       this.endButton.ariaLabel = end;
       this.endButton.replaceChildren(icon(o.busy ? 'wait' : s.turn === TURNS ? 'check' : 'next'));
@@ -98,11 +104,10 @@ export class Hud {
   }
 
   private drawCards(s: State, picked: Kind | null, at: number | null) {
-    const me = s.players[0];
-    const known = catalog(me).filter((k) => unlocked(me, k) && !(INFO[k].single && s.tiles.some((t) => t.owner === 0 && t.kind === k)));
+    const known = buildable.filter((k) => unlocked(s, k));
     // With a tile chosen, what fits there comes first
-    const fits = (k: Kind) => at === null || canPlace(s, 0, at, k);
-    const free = at !== null && s.tiles[at].owner === 0 && known.some(fits);
+    const fits = (k: Kind) => at === null || canPlace(s, at, k);
+    const free = at !== null && mine(s, at) && known.some(fits);
     const list = free && !picked ? [...known.filter(fits), ...known.filter((k) => !fits(k))] : known;
     const key = list.join();
     if (key !== this.cardsKey) {
@@ -112,10 +117,10 @@ export class Hud {
       this.cards.scrollLeft = 0;
     }
     for (const [k, card] of this.cardFor) {
-      const price = costOf(s, 0, k);
+      const price = costOf(s, k);
       card.classList.toggle('picked', k === picked);
       card.setAttribute('aria-pressed', String(k === picked));
-      card.classList.toggle('dear', price > me.coins);
+      card.classList.toggle('dear', price > s.coins);
       card.classList.toggle('unfit', free && !picked && !fits(k));
       card.querySelector('.price span')!.textContent = String(price);
     }
@@ -151,16 +156,17 @@ export class Hud {
   }
 
   /** A tile on its own. */
-  tile(a: About, kind: Kind | null, owner: string | null, actions: { label: string; price: number; run: () => void; ok: boolean }[]) {
+  tile(a: About, kind: Kind | null, note: string | null, actions: { label: string; main?: boolean; price: number; run: () => void; ok: boolean }[]) {
     const facts = el('div.facts', {},
       a.residents !== undefined ? el('span', {}, icon('people'), String(a.residents)) : null,
       a.happy !== undefined ? el('span', {}, icon('heart'), String(a.happy)) : null,
       a.earns !== undefined && (a.earns > 0 || a.reasons.length) ? el('span', {}, icon('coin'), String(a.earns)) : null);
     this.setDetail(this.head(a.title, facts.childElementCount ? facts : null),
       ...(a.reasons.length > 0 ? [el('div.reasons', {}, ...a.reasons.map((r) => el('span', {}, `${r.text} `, el(`b.${r.amount < 0 ? 'bad' : 'good'}`, {}, signed(r.amount)))))] : []),
-      el('p', {}, ...rich(a.text), owner ? el('span.owner', {}, ` ${owner}`) : ''),
-      kind && reaches(kind, false),
-      ...(actions.length ? [el('div.actions', {}, ...actions.map((x) => el('button.wide.slim', { disabled: !x.ok, onclick: x.run }, x.label, el('span.price', {}, icon('coin'), String(x.price)))))] : []));
+      a.bar ? el('div.fill', {}, el('i.bar', {}, el('i', { style: `width:${(100 * a.bar.now) / a.bar.of}%` })), el('span', {}, a.bar.text)) : null,
+      el('p', {}, ...rich(a.text), note ? el('span.owner', {}, ` ${note}`) : ''),
+      kind && reaches(kind),
+      ...(actions.length ? [el('div.actions', {}, ...actions.map((x) => el(x.main ? 'button.wide.primary.build' : 'button.wide.slim', { disabled: !x.ok, onclick: x.run }, x.label, el('span.price', {}, icon('coin'), String(x.price)))))] : []));
   }
 
   /** First-game advice, below the numbers. */
@@ -176,9 +182,9 @@ export class Hud {
     this.resized();
   }
 
-  nudge(what: 'home' | 'park' | 'end' | 'build' | 'ideas' | null) {
+  nudge(what: Kind | 'end' | 'build' | 'ideas' | null) {
     this.root.querySelectorAll('.nudge').forEach((n) => n.classList.remove('nudge'));
-    const node = what === 'end' ? this.endButton : what === 'ideas' ? this.ideasButton : what === 'build' ? this.detail.querySelector('.build') : what ? this.cardFor.get(what) : null;
+    const node = what === 'end' ? this.endButton : what === 'ideas' ? this.ideasButton : what === 'build' ? this.detail.querySelector('.build') : what ? this.cardFor.get(what as Kind) : null;
     node?.classList.add('nudge');
   }
 

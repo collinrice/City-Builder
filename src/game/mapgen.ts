@@ -1,9 +1,10 @@
-import { MAPS, MAYOR, MAYORS, type Level, type MapType, type Mayor } from './content';
-import { around, claim, distance, type Feature, type Ground, type State, type Tile } from './rules';
+import { MAYOR, NAMES, type Level, type MapType, type Mayor } from './content';
+import { around, distance, firstTarget, reveal, roadTo, type Feature, type Ground, type State, type Tile } from './rules';
 import { noise, seeded, type Random } from './random';
 
-/** Board size for a number of rivals. */
-export const SIZES = [12, 12, 14, 16];
+export const SIZE = 13;
+/** Villages on the map, the capital included. */
+export const VILLAGES = 8;
 
 interface Recipe {
   water: number;
@@ -18,10 +19,10 @@ interface Recipe {
 }
 
 const RECIPE: Record<MapType, Recipe> = {
-  river: { water: 0.1, mountain: 0.09, forest: 0.22, soil: 0.16, ore: 0.5, fish: 0.22, ruins: 36 },
-  islands: { water: 0.42, mountain: 0.05, forest: 0.24, soil: 0.14, ore: 0.7, fish: 0.17, ruins: 40 },
-  highlands: { water: 0.06, mountain: 0.24, forest: 0.34, soil: 0.1, ore: 0.36, fish: 0.25, ruins: 36 },
-  desert: { water: 0.07, mountain: 0.12, forest: 0.1, soil: 0.13, ore: 0.55, fish: 0.3, ruins: 20 },
+  river: { water: 0.1, mountain: 0.09, forest: 0.22, soil: 0.16, ore: 0.5, fish: 0.22, ruins: 24 },
+  islands: { water: 0.3, mountain: 0.05, forest: 0.24, soil: 0.14, ore: 0.7, fish: 0.17, ruins: 28 },
+  highlands: { water: 0.06, mountain: 0.24, forest: 0.34, soil: 0.1, ore: 0.36, fish: 0.25, ruins: 24 },
+  desert: { water: 0.07, mountain: 0.12, forest: 0.1, soil: 0.13, ore: 0.55, fish: 0.3, ruins: 13 },
 };
 
 const isLand = (t: Tile) => t.ground === 'grass' || t.ground === 'sand';
@@ -34,7 +35,7 @@ function terrain(map: MapType, size: number, random: Random): Tile[] {
   const wood = noise(random, size, 2.4);
   const rich = noise(random, size, 2.8);
   const xy = (i: number) => [i % size, (i / size) | 0] as const;
-  const tiles: Tile[] = Array.from({ length: n }, () => ({ ground: 'grass', feature: null, owner: -1, kind: null, level: 0 }));
+  const tiles: Tile[] = Array.from({ length: n }, () => ({ ground: 'grass', feature: null, town: -1, kind: null, level: 0, road: false }));
   /** Picks the given share of tiles that score highest. */
   const top = (from: number[], share: number, value: (i: number) => number) =>
     [...from].sort((a, b) => value(b) - value(a)).slice(0, Math.round(n * share));
@@ -71,25 +72,23 @@ function terrain(map: MapType, size: number, random: Random): Tile[] {
   return tiles;
 }
 
-/** Starting spots that are far apart, on land, with room to build. */
-function spots(tiles: Tile[], size: number, count: number, random: Random): number[] | null {
-  const room = (i: number) => around(size, i, 2).filter((j) => isLand(tiles[j])).length;
+/** Village sites: at least 4 apart, on land, with room for a town. The first is the capital. */
+function sites(tiles: Tile[], size: number, count: number, random: Random): number[] | null {
+  const land = (i: number, reach: number) => around(size, i, reach).filter((j) => isLand(tiles[j])).length;
   const good = tiles.flatMap((t, i) => {
     const edge = Math.min(i % size, (i / size) | 0, size - 1 - (i % size), size - 1 - ((i / size) | 0));
-    return isLand(t) && edge >= 2 && room(i) >= 13 ? [i] : [];
+    return isLand(t) && edge >= 1 && land(i, 1) >= 5 ? [i] : [];
   });
-  let best: number[] | null = null;
-  let bestGap = Math.max(4, Math.floor(size * (count === 2 ? 0.55 : count === 3 ? 0.5 : 0.44)));
-  for (let t = 0; t < 300 && good.length >= count; t++) {
-    const pick = Array.from({ length: count }, () => good[Math.floor(random() * good.length)]);
-    let gap = Infinity;
-    for (let a = 0; a < count; a++) for (let b = 0; b < a; b++) gap = Math.min(gap, distance(size, pick[a], pick[b]));
-    if (gap >= bestGap && (gap > bestGap || !best)) {
-      best = pick;
-      bestGap = gap;
+  const edge = (i: number) => Math.min(i % size, (i / size) | 0, size - 1 - (i % size), size - 1 - ((i / size) | 0));
+  for (let t = 0; t < 60; t++) {
+    const picked: number[] = [];
+    for (const i of [...good].sort(() => random() - 0.5)) {
+      if (!picked.length && (edge(i) < 3 || land(i, 1) < 6 || land(i, 2) < 15)) continue;
+      if (picked.every((j) => distance(size, i, j) >= 4)) picked.push(i);
+      if (picked.length === count) return picked;
     }
   }
-  return best;
+  return null;
 }
 
 /** Makes sure nobody starts without the basics. */
@@ -115,57 +114,49 @@ function furnish(tiles: Tile[], size: number, spot: number, random: Random) {
     }
 }
 
-export interface Setup {
-  mayor: Mayor;
-  rivals: number;
-  level: Level;
-  map: MapType;
-  seed: number;
-  /** For simulations: who plays, in order, all run by the computer. */
-  mayors?: Mayor[];
-}
+export interface Setup { mayor: Mayor; level: Level; map: MapType; seed: number }
 
-export function newGame({ mayor, rivals, level, map, seed, mayors }: Setup): State {
+export function newGame({ mayor, level, map, seed }: Setup): State {
   const random = seeded(seed);
-  const size = SIZES[mayors ? mayors.length - 1 : rivals];
-  const others = MAYORS.filter((m) => m !== mayor).sort(() => random() - 0.5);
-  const cast = mayors ?? [mayor, ...others.slice(0, rivals)];
-  let tiles: Tile[];
-  let starts: number[] | null;
-  do {
-    tiles = terrain(map, size, random);
-    starts = spots(tiles, size, cast.length, random);
-  } while (!starts);
-  for (const i of starts) furnish(tiles, size, i, random);
+  const size = SIZE;
+  for (;;) {
+    const tiles = terrain(map, size, random);
+    const spots = sites(tiles, size, VILLAGES, random);
+    if (!spots) continue;
+    furnish(tiles, size, spots[0], random);
 
-  // Ruins and natural wonders lie away from every start
-  const far = (gap: number) => tiles.flatMap((t, i) => (isLand(t) && t.feature !== 'soil' && starts!.every((p) => distance(size, i, p) >= gap) ? [i] : []));
-  const scatter = (feature: Feature, amount: number, gap: number, apart: number) => {
-    const placed: number[] = [];
-    for (const i of far(gap).sort(() => random() - 0.5)) {
-      if (placed.length >= amount) break;
-      if (placed.every((j) => distance(size, i, j) >= apart) && tiles[i].feature !== 'wonder') {
-        tiles[i].feature = feature;
-        placed.push(i);
+    // Ruins and natural wonders lie between the villages
+    const gap = (i: number) => Math.min(...spots.map((p) => distance(size, i, p)));
+    const scatter = (feature: Feature, amount: number, near: number, apart: number) => {
+      const placed: number[] = [];
+      const free = tiles.flatMap((t, i) => (isLand(t) && t.feature !== 'soil' && t.feature !== 'wonder' && gap(i) >= near ? [i] : []));
+      for (const i of free.sort(() => random() - 0.5)) {
+        if (placed.length >= amount) break;
+        if (placed.every((j) => distance(size, i, j) >= apart)) { tiles[i].feature = feature; placed.push(i); }
       }
-    }
-  };
-  scatter('wonder', cast.length, 4, 4);
-  scatter('ruin', Math.round((size * size) / RECIPE[map].ruins), 3, 3);
+    };
+    scatter('wonder', 3, 2, 4);
+    scatter('ruin', Math.round((size * size) / RECIPE[map].ruins), 2, 2);
 
-  const s: State = {
-    seed, map, level, size, tiles, turn: 1, done: false,
-    players: cast.map((m, p) => ({
-      mayor: m, human: !mayors && p === 0, coins: 14 + p * 2, ideas: [MAYOR[m].idea], seen: '0'.repeat(size * size), history: [],
-    })),
-  };
-  starts.forEach((i, p) => {
-    s.tiles[i].kind = 'hall';
-    s.tiles[i].owner = p;
-    s.tiles[i].feature = null;
-    claim(s, p, i, 1);
-  });
-  return s;
+    const names = [...NAMES].sort(() => random() - 0.5);
+    const s: State = {
+      seed, map, level, mayor, size, tiles, turn: 1, done: false, lost: false, coins: 16, ideas: [MAYOR[mayor].idea], gifts: 0, seen: '0'.repeat(size * size), history: [],
+      target: firstTarget(level), offer: null, picks: [], met: [],
+      towns: spots.map((at, n) => ({ at, name: n ? names[n] : MAYOR[mayor].city, joined: !n, level: 1, perks: [] })),
+    };
+    spots.forEach((at, n) => {
+      Object.assign(tiles[at], { kind: 'hall', feature: null, town: n });
+      for (const j of around(size, at)) { tiles[j].town = n; if (tiles[j].feature === 'ruin') tiles[j].feature = null; }
+    });
+    // Everyone needs a first step: two villages in sight that a plain road can reach
+    reveal(s, [spots[0]], 5);
+    const first = s.towns.filter((_, n) => n && roadTo(s, n)).length;
+    s.seen = '1'.repeat(size * size);
+    const ever = s.towns.filter((_, n) => n && roadTo(s, n)).length;
+    s.seen = '0'.repeat(size * size);
+    if (first < 2 || ever < 3) continue;
+    reveal(s, [spots[0]], 5);
+    return s;
+  }
 }
 
-export const randomMap = (random: Random) => MAPS[Math.floor(random() * MAPS.length)];
