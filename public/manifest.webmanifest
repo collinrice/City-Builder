@@ -1,7 +1,7 @@
 {
   "name": "Cornerstone",
   "short_name": "Cornerstone",
-  "description": "Build the greatest city in 30 turns.",
+  "description": "Connect villages and grow them in 20 turns.",
   "id": "./",
   "start_url": "./",
   "scope": "./",
