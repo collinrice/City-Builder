@@ -1,8 +1,9 @@
 /** Everything that is written down about the game: buildings, ideas, towns, targets, mayors and maps. No logic. */
 
-export const TURNS = 20;
-/** The region checks your target every this many turns. */
-export const STAGE = 5;
+/** Turns on the clock when a game starts. Every goal you meet adds more. */
+export const CLOCK = 6;
+/** This many stars win the game. You can keep going for as long as you like. */
+export const WIN = 10;
 
 export const KINDS = ['hall', 'home', 'shop', 'park', 'farm', 'harbor', 'market', 'lumber', 'mine', 'factory', 'school', 'theater'] as const;
 export type Kind = (typeof KINDS)[number];
@@ -28,8 +29,8 @@ export interface KindInfo {
 }
 
 export const INFO: Record<Kind, KindInfo> = {
-  hall: { name: 'Town center', cost: 0, site: 'land', single: true, reach: 'none', rule: 'Every town pays coins equal to its level, each turn.' },
-  home: { name: 'Home', cost: 5, site: 'land', reach: 'around', rule: 'Residents help their town reach the next level. A home gets most of its happiness from the 8 tiles around it, and happy homes grow.' },
+  hall: { name: 'Town center', cost: 0, site: 'land', single: true, reach: 'none', rule: 'A town with a road to your capital pays coins equal to its level, each turn.' },
+  home: { name: 'Home', cost: 5, site: 'land', reach: 'around', rule: 'Grows as soon as it is happy enough. Most of its happiness comes from the 8 tiles around it. Residents help their town reach the next level.' },
   shop: { name: 'Shop', cost: 8, site: 'land', reach: 'around', rule: 'Earns +[1 coin] for each home in the 8 tiles around it. Those homes get +[1 happiness].' },
   park: { name: 'Park', cost: 5, site: 'land', reach: 'around', rule: 'Homes in the 8 tiles around it get +[2 happiness].' },
   farm: { name: 'Farm', cost: 5, site: 'soil', idea: 'farming', reach: 'none', rule: 'Earns +[1 coin] a turn, and much more with a Market nearby. Needs fertile soil.' },
@@ -41,6 +42,14 @@ export const INFO: Record<Kind, KindInfo> = {
   school: { name: 'School', cost: 14, site: 'land', idea: 'schooling', single: true, reach: 'town', rule: 'Every home in its town gets +[2 happiness]. One per town.' },
   theater: { name: 'Theater', cost: 22, site: 'land', idea: 'culture', single: true, reach: 'town', rule: 'Every home in its town gets +[3 happiness]. One per town.' },
 };
+
+/** What the build bar offers besides buildings. */
+export const TOOL = {
+  road: { name: 'Road', rule: 'Runs along the lines between tiles, so it never takes up a tile. Towns with a road to your capital pay coins every turn. Tap the dots one by one to lay it out.' },
+  scout: { name: 'Scout', rule: 'Walks across the map, clears the clouds, finds ruins and opens villages.' },
+};
+export type Tool = Kind | keyof typeof TOOL;
+export const isTool = (t: Tool | null): t is keyof typeof TOOL => t === 'road' || t === 'scout';
 
 export interface IdeaInfo {
   name: string;
@@ -62,7 +71,7 @@ export const IDEA: Record<Idea, IdeaInfo> = {
   mining: { name: 'Mining', tier: 1, branch: 2, kind: 'mine', rule: 'Unlocks the Mine.' },
   industry: { name: 'Industry', tier: 2, branch: 2, needs: 'mining', kind: 'factory', rule: 'Unlocks the Factory.' },
   sailing: { name: 'Sailing', tier: 1, branch: 3, kind: 'harbor', rule: 'Unlocks the Harbor.' },
-  engineering: { name: 'Engineering', tier: 2, branch: 3, needs: 'sailing', rule: 'Roads can cross water and mountains. You can also flatten open water and bare mountains in your towns, for 6 coins a tile.' },
+  engineering: { name: 'Engineering', tier: 2, branch: 3, needs: 'sailing', rule: 'Roads can cross open water and mountains. You can also flatten open water and bare mountains in your towns, for 6 coins a tile.' },
   schooling: { name: 'Schooling', tier: 1, branch: 4, kind: 'school', rule: 'Unlocks the School.' },
   culture: { name: 'Culture', tier: 2, branch: 4, needs: 'schooling', kind: 'theater', rule: 'Unlocks the Theater.' },
 };
@@ -82,22 +91,21 @@ export const HOMES = [
 
 /** What a new level offers. The mayor picks one. */
 export interface Perk { coins?: number; income?: number; joy?: number }
-/** Towns, from level 1 up: the residents a level needs, and the two rewards it offers. */
-export const TOWNS: { residents: number; perks: [Perk, Perk] | null }[] = [
-  { residents: 0, perks: null },
-  { residents: 5, perks: [{ coins: 10 }, { joy: 1 }] },
-  { residents: 12, perks: [{ income: 3 }, { joy: 1 }] },
-  { residents: 26, perks: [{ coins: 40 }, { joy: 2 }] },
-  { residents: 45, perks: [{ income: 8 }, { joy: 2 }] },
-];
+/** The residents a town needs for each level. There is no highest level: past the list, each one takes STEP more. */
+const NEED = [0, 5, 12, 22, 36];
+const STEP = 18;
+export const needFor = (level: number) => NEED[level - 1] ?? NEED[NEED.length - 1] + STEP * (level - NEED.length);
+/** The two rewards a new level offers. The last pair repeats for every level after it. */
+const PERKS: [Perk, Perk][] = [[{ coins: 10 }, { joy: 1 }], [{ income: 2 }, { joy: 1 }], [{ coins: 30 }, { joy: 1 }], [{ income: 4 }, { joy: 1 }]];
+export const perksFor = (level: number) => PERKS[Math.min(level - 2, PERKS.length - 1)];
 /** At this level a town's land grows from the 8 tiles around its center to 20. */
 export const WIDE = 3;
 
 export const NAMES = ['Alder', 'Birchwick', 'Clayford', 'Dunmere', 'Elmstead', 'Fernley', 'Greyhill', 'Hazelton', 'Ivybridge', 'Kestrel', 'Larkfield', 'Mossgate', 'Northcot', 'Oakham', 'Pinewell', 'Rowanby', 'Stonebeck', 'Thornley'];
 
-// --- Targets -----------------------------------------------------------------------
+// --- Goals -----------------------------------------------------------------------
 
-export const GOALS = ['residents', 'towns', 'level', 'income', 'happy'] as const;
+export const GOALS = ['residents', 'linked', 'level', 'income', 'happy'] as const;
 export type Goal = (typeof GOALS)[number];
 /** A home counts as happy from here on. */
 export const HAPPY = 5;
@@ -119,7 +127,7 @@ export type MapType = (typeof MAPS)[number];
 
 export const MAP: Record<MapType, { name: string; about: string }> = {
   river: { name: 'River Valley', about: 'A winding river with fertile soil, and a bit of everything else.' },
-  islands: { name: 'Lakes', about: 'Land broken up by water, with plenty of fish. Some villages need a bridge.' },
+  islands: { name: 'Lakes', about: 'Land broken up by water, with plenty of fish. Some roads need a bridge.' },
   highlands: { name: 'Highlands', about: 'Mountains full of ore, with forest all around.' },
   desert: { name: 'Desert', about: 'Open sand, a few green oases, and ruins with coins to find.' },
 };

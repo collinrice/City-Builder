@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { MAYOR, type MapType } from '../game/content';
-import { mine as yours, type State, type Tile } from '../game/rules';
+import { ends, flanks, mine as yours, rough, type State, type Tile } from '../game/rules';
 import { Kit, ball, box, cone, cyl } from './kit';
 import { palm, tree } from './models';
 
@@ -106,38 +106,49 @@ function block(mask: number, size: number, top: number, radius: number) {
 
 const once = <T>(make: () => T) => { let v: T | undefined; return () => (v ??= make()); };
 const kit = (fill: (k: Kit) => void) => once(() => { const k = new Kit(0.18, 0.15); fill(k); return k.build().body; });
+const kitFlat = (fill: (k: Kit) => void) => once(() => { const k = new Kit(0); fill(k); return k.build().body; });
 
-/** A road piece with an arm towards every side it joins (bits: -x, +x, -z, +z). Over water it is a wooden bridge. */
-const roads = new Map<number, THREE.BufferGeometry>();
-function road(mask: number, bridge: boolean) {
-  const key = mask * 2 + (bridge ? 1 : 0);
-  let g = roads.get(key);
-  if (g) return g;
-  const k = new Kit(0);
-  const W = 0.3;
-  const [y, h] = bridge ? [0.0, 0.035] : [-0.002, 0.016];
-  const arms = [[1, -1, 0], [2, 1, 0], [4, 0, -1], [8, 0, 1]].filter(([bit]) => mask & bit);
-  k.add(cyl(W / 2, W / 2, h, 12), bridge ? '#b98550' : '#d8cdb8', { at: [0, y, 0] });
-  for (const [, x, z] of arms) {
-    const L = 0.5;
-    k.add(box(x ? L : W, h, z ? L : W), bridge ? '#b98550' : '#d8cdb8', { at: [(x * L) / 2, y, (z * L) / 2] });
-    if (!bridge) { for (const t of [0.14, 0.36]) k.add(box(x ? 0.1 : 0.022, 0.004, z ? 0.1 : 0.022), '#ffffff', { at: [x * t, y + h, z * t] }); continue; }
-    for (const side of [-1, 1]) {
-      k.add(box(x ? L : 0.025, 0.05, z ? L : 0.025), '#8a5c34', { at: [(x * L) / 2 + (z ? side * W * 0.46 : 0), y + h, (z * L) / 2 + (x ? side * W * 0.46 : 0)] });
-      k.add(cyl(0.025, 0.025, 0.14, 6), '#74502f', { at: [x * 0.36 + (z ? side * W * 0.4 : 0), -0.13, z * 0.36 + (x ? side * W * 0.4 : 0)] });
-    }
+/** Roads stand a little above the ground, so that they show between two buildings. */
+export const ROAD_TOP = 0.066;
+const ROAD_WIDTH = 0.2;
+const ASPHALT = '#4a5361';
+const KERB = '#e9e2d2';
+/** One tile of road along x, on the line between two tiles. */
+const ROAD = kitFlat((k) => {
+  k.add(box(1, 0.16, ROAD_WIDTH), KERB, { at: [0, ROAD_TOP - 0.168, 0] });
+  k.add(box(1, 0.01, ROAD_WIDTH - 0.045), ASPHALT, { at: [0, ROAD_TOP - 0.008, 0] });
+  for (const x of [-0.25, 0.25]) k.add(box(0.2, 0.003, 0.018), '#ffe08a', { at: [x, ROAD_TOP + 0.002, 0] });
+});
+/** Where pieces meet or end. */
+const JOINT = kitFlat((k) => {
+  k.add(cyl(ROAD_WIDTH / 2, ROAD_WIDTH / 2, 0.16, 14), KERB, { at: [0, ROAD_TOP - 0.169, 0] });
+  k.add(cyl((ROAD_WIDTH - 0.045) / 2, (ROAD_WIDTH - 0.045) / 2, 0.01, 14), ASPHALT, { at: [0, ROAD_TOP - 0.0085, 0] });
+});
+const BRIDGE = kitFlat((k) => {
+  k.add(box(1, 0.05, ROAD_WIDTH + 0.02), '#c9483a', { at: [0, ROAD_TOP - 0.058, 0] });
+  k.add(box(1, 0.01, ROAD_WIDTH - 0.045), ASPHALT, { at: [0, ROAD_TOP - 0.008, 0] });
+  for (const z of [-0.105, 0.105]) {
+    k.add(box(1, 0.018, 0.018), '#e2604f', { at: [0, ROAD_TOP + 0.07, z] });
+    for (const x of [-0.4, -0.2, 0, 0.2, 0.4]) k.add(box(0.016, 0.08, 0.016), '#e2604f', { at: [x, ROAD_TOP, z] });
   }
-  g = k.build().body;
-  roads.set(key, g);
-  return g;
-}
-function roadMask(s: State, x: number, y: number) {
-  const joins = (a: number, b: number) => {
-    if (a < 0 || b < 0 || a >= s.size || b >= s.size) return false;
-    const t = s.tiles[b * s.size + a];
-    return t.road || (!!t.kind && yours(s, b * s.size + a) && t.ground !== 'water' && t.kind !== 'mine');
-  };
-  return (joins(x - 1, y) ? 1 : 0) | (joins(x + 1, y) ? 2 : 0) | (joins(x, y - 1) ? 4 : 0) | (joins(x, y + 1) ? 8 : 0);
+  for (const x of [-0.3, 0.3]) k.add(box(0.07, 0.3, 0.17), '#d8d3c8', { at: [x, ROAD_TOP - 0.35, 0] });
+});
+/** The shapes for some pieces of road, merged into one. */
+export function roadShape(s: State, pieces: number[]) {
+  const m = new Merger();
+  const w = s.size + 1;
+  const place = (c: number) => [(c % w) - s.size / 2, Math.floor(c / w) - s.size / 2] as const;
+  const used = new Set<number>();
+  for (const p of pieces) {
+    const [a, b] = ends(s.size, p);
+    const [ax, az] = place(a);
+    const [bx, bz] = place(b);
+    const over = rough(s, p) && s.tiles[flanks(s.size, p)![0]].ground === 'water';
+    m.add((over ? BRIDGE : ROAD)(), (ax + bx) / 2, (az + bz) / 2, { turn: p & 1 ? Math.PI / 2 : 0 });
+    used.add(a).add(b);
+  }
+  for (const c of used) m.add(JOINT(), ...place(c));
+  return m.build();
 }
 
 const pine = (k: Kit, x: number, z: number, s: number, c: string) => {
@@ -269,6 +280,9 @@ export class Terrain {
   private chunks = new Map<number, { key: string; mesh: THREE.Mesh; sea: THREE.Mesh }>();
   private border = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ vertexColors: true }));
   private borderKey = '';
+  private road = new THREE.Mesh(new THREE.BufferGeometry(), this.solid);
+  private roadKey = '';
+  private roadside = new Set<number>();
   private fish = new THREE.InstancedMesh(FISH(), this.solid, 64);
   private shoals: number[] = [];
   private clouds: THREE.InstancedMesh;
@@ -281,7 +295,8 @@ export class Terrain {
   constructor() {
     this.clouds = new THREE.InstancedMesh(CLOUD(), new THREE.MeshLambertMaterial({ vertexColors: true, emissive: '#dfeefb', emissiveIntensity: 0.28 }), 18 * 18);
     this.clouds.frustumCulled = this.fish.frustumCulled = false;
-    this.group.add(this.border, this.fish, this.clouds);
+    this.road.castShadow = this.road.receiveShadow = true;
+    this.group.add(this.border, this.road, this.fish, this.clouds);
   }
 
   /** World position of the middle of a tile. */
@@ -299,6 +314,15 @@ export class Terrain {
       this.chunks.clear();
       this.fog = s.tiles.map((_, i) => ({ hidden: seen[i] !== '1', size: seen[i] === '1' ? 0 : 1, wait: 0 }));
       this.borderKey = '';
+      this.roadKey = '';
+    }
+    const roads = `${s.roads.join()}/${s.tiles.filter((t) => t.ground === 'water').length}`;
+    if (roads !== this.roadKey) {
+      this.roadKey = roads;
+      this.road.geometry.dispose();
+      this.road.geometry = roadShape(s, s.roads);
+      this.roadside = new Set(s.roads.flatMap((p) => flanks(s.size, p) ?? []));
+      this.changed = true;
     }
     for (let cy = 0; cy < s.size; cy += CHUNK) for (let cx = 0; cx < s.size; cx += CHUNK) this.chunk(s, seen, cx, cy, hidden);
     this.shoals = s.tiles.flatMap((t, i) => (t.feature === 'fish' && seen[i] === '1' ? [i] : []));
@@ -321,7 +345,7 @@ export class Terrain {
     for (let y = cy - 1; y <= cy + CHUNK; y++) for (let x = cx - 1; x <= cx + CHUNK; x++) {
       if (x < 0 || y < 0 || x >= n || y >= n) continue;
       const t = s.tiles[y * n + x];
-      key += seen[y * n + x] === '1' ? t.ground[0] + (t.feature?.[1] ?? '') + t.town + (yours(s, y * n + x) ? 'm' : '') + (t.road ? 'r' : '') + (t.kind && !hidden(y * n + x) ? 'k' : '') : '?';
+      key += seen[y * n + x] === '1' ? t.ground[0] + (t.feature?.[1] ?? '') + t.town + (yours(s, y * n + x) ? 'm' : '') + (this.roadside.has(y * n + x) ? 'r' : '') + (t.kind && !hidden(y * n + x) ? 'k' : '') : '?';
       key += ',';
     }
     const id = cy * 100 + cx;
@@ -354,7 +378,6 @@ export class Terrain {
     if (t.ground === 'water') {
       seaAt.push(i);
       out.add(block(0, 1, SEA - 0.012, 0), wx, wz, { paint: () => DEEP_WATER });
-      if (t.road && !t.kind) out.add(road(roadMask(s, x, y), true), wx, wz);
       return;
     }
     const [l, r, u, d] = [get(x - 1, y), get(x + 1, y), get(x, y - 1), get(x, y + 1)].map(isWater);
@@ -366,7 +389,7 @@ export class Terrain {
     if (s.map === 'desert' && t.ground === 'mountain') top = SAND[shade];
     if (t.feature === 'soil' && !built) top = SOIL[shade];
     if (built) top = STREET;
-    if (yours(s, i)) top = mix(top, rgb(MAYOR[s.mayor].color), built ? 0.1 : 0.13);
+    if (yours(s, i)) top = mix(top, rgb(MAYOR[s.mayor].color), built ? 0.12 : 0.42);
     const side = t.ground === 'sand' ? EARTH_SAND : EARTH;
     out.add(block(mask, 1, 0, 0.32), wx, wz, { paint: (ny) => (ny > 0.5 ? top : side) });
     if (l || r || u || d) {
@@ -377,22 +400,19 @@ export class Terrain {
       seaAt.push(i);
     }
     if (built || t.kind) return;
-    if (t.road) {
-      out.add(road(roadMask(s, x, y), false), wx, wz);
-      if (t.feature === 'forest') for (const [a, b] of [[-0.32, -0.32], [0.32, -0.32], [-0.32, 0.32], [0.32, 0.32]]) out.add(FOREST[s.map][a > 0 ? 1 : 0](), wx + a, wz + b, { scale: 0.36 });
-      return;
-    }
+    // Woods and mountains step back a little from a road, so that it stays in view
+    const room = this.roadside.has(i) ? 0.84 : 1;
     const turn = ((x * 7 + y * 13) % 4) * (Math.PI / 2);
-    if (t.feature === 'forest') out.add(FOREST[s.map][(x + y * 3) % 2](), wx, wz);
+    if (t.feature === 'forest') out.add(FOREST[s.map][(x + y * 3) % 2](), wx, wz, { scale: room });
     else if (t.feature === 'soil') out.add(soil(), wx, wz);
     else if (t.feature === 'ruin') out.add(ruin(), wx, wz);
     else if (t.feature === 'wonder') out.add(WONDER[s.map](), wx, wz);
-    else if (t.ground === 'mountain') out.add(PEAKS[s.map][t.feature === 'ore' ? 1 : 0](), wx, wz, { scale: 0.96 + ((x * 3 + y) % 3) * 0.05 });
+    else if (t.ground === 'mountain') out.add(PEAKS[s.map][t.feature === 'ore' ? 1 : 0](), wx, wz, { scale: (0.96 + ((x * 3 + y) % 3) * 0.05) * room });
     else if (t.ground === 'grass' && (x * 5 + y * 3) % 3 === 0) out.add(TUFT(), wx, wz, { turn });
     else if (t.ground === 'sand' && (x * 5 + y * 3) % 5 === 0) out.add(CACTUS(), wx, wz, { turn });
   }
 
-  /** A line around each town's land: in your color, or white where nobody rules yet. */
+  /** A white line around the land of villages that nobody opened yet. Your own land is tinted instead, as roads run along its edges. */
   private borders(s: State, seen: string) {
     const key = s.tiles.map((t, i) => (seen[i] === '1' ? `${t.town}${yours(s, i) ? 'm' : ''}` : '-') + (t.ground === 'water' ? 'w' : '')).join('');
     if (key === this.borderKey) return;
@@ -404,10 +424,10 @@ export class Terrain {
     const mine = (x: number, y: number, o: number) => x >= 0 && y >= 0 && x < n && y < n && s.tiles[y * n + x].town === o;
     const strip = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2).toNonIndexed();
     s.tiles.forEach((t, i) => {
-      if (t.town < 0 || seen[i] !== '1') return;
+      if (t.town < 0 || seen[i] !== '1' || yours(s, i)) return;
       const x = i % n;
       const y = Math.floor(i / n);
-      const c = yours(s, i) ? rgb(MAYOR[s.mayor].color) : FREE;
+      const c = FREE;
       const { x: wx, z: wz } = this.at(i);
       for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
         if (mine(x + dx, y + dy, t.town)) continue;

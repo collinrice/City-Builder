@@ -1,13 +1,13 @@
-import { GOALS, IDEAS, KINDS, MAPS, MAYORS, TURNS, type Level, type MapType, type Mayor } from './content';
+import { GOALS, IDEAS, KINDS, MAPS, MAYORS, type Level, type MapType, type Mayor } from './content';
 import type { State } from './rules';
 
-const KEY = 'cornerstone-towns-1';
+const KEY = 'cornerstone-towns-2';
 
 export interface Choices { mayor: Mayor; map: MapType; level: Level }
 export interface Save {
   game: State | null;
   choices: Choices;
-  /** Best score for each difficulty. */
+  /** Most stars for each difficulty. */
   best: Partial<Record<Level, number>>;
   wins: number;
   games: number;
@@ -21,7 +21,7 @@ const fresh = (): Save => ({ game: null, choices: { mayor: 'marlow', map: 'river
 export function sound(s: State | null | undefined): s is State {
   if (!s || !Array.isArray(s.tiles) || !Array.isArray(s.towns) || !Array.isArray(s.picks)) return false;
   const n = s.size * s.size;
-  return n > 0 && s.tiles.length === n && MAPS.includes(s.map) && MAYORS.includes(s.mayor) && s.turn >= 1 && s.turn <= TURNS && s.towns.length > 1 &&
+  return n > 0 && s.tiles.length === n && MAPS.includes(s.map) && MAYORS.includes(s.mayor) && s.turn >= 1 && s.clock >= 0 && Array.isArray(s.roads) && s.scouts?.every((u) => u.at >= 0 && u.at < n) && s.towns.length > 1 &&
     Number.isFinite(s.coins) && s.seen.length === n && s.ideas.every((i) => IDEAS.includes(i)) && GOALS.includes(s.target?.goal) &&
     s.tiles.every((t) => (t.kind === null || KINDS.includes(t.kind)) && t.town >= -1 && t.town < s.towns.length && (t.kind !== 'home' || (t.level >= 1 && t.level <= 4)));
 }

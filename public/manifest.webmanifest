@@ -1,7 +1,7 @@
 {
   "name": "Cornerstone",
   "short_name": "Cornerstone",
-  "description": "Connect villages and grow them in 20 turns.",
+  "description": "Open villages, connect them and beat the clock.",
   "id": "./",
   "start_url": "./",
   "scope": "./",

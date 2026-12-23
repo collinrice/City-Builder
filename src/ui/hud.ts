@@ -1,12 +1,12 @@
 /** Everything around the map while playing: numbers on top, the build bar below, and what is picked floating in between. */
-import { IDEAS, INFO, TURNS, type Kind, type Site } from '../game/content';
-import { goalText, rewardText, type About } from '../game/explain';
-import { buildable, canLearn, canPlace, city, costOf, deadline, ideaCost, mine, progress, unlocked, type State } from '../game/rules';
+import { IDEAS, INFO, TOOL, WIN, isTool, type Kind, type Site, type Tool } from '../game/content';
+import { goalHint, goalText, rewardText, type About } from '../game/explain';
+import { ROAD_COST, buildable, canLearn, canPlace, city, costOf, ideaCost, mine, progress, scoutCost, starsOf, unlocked, type State } from '../game/rules';
 import { el, icon, plural, replay, rich, signed } from './dom';
-import { dress, lookFor, type Pictures } from './panels';
+import { GOAL_ICON, dress, lookFor, stars, type Pictures } from './panels';
 import { reaches } from './reach';
 
-export interface Handlers { pick: (k: Kind) => void; build: () => void; ideas: () => void; end: () => void; menu: () => void; dismiss: () => void }
+export interface Handlers { pick: (k: Tool) => void; build: () => void; goal: () => void; ideas: () => void; end: () => void; menu: () => void; dismiss: () => void }
 
 const NOWHERE: Record<Site, string> = {
   land: 'You have no free land for it.', soil: 'You own no free fertile soil yet.', forest: 'You own no forest yet.', ore: 'You own no free ore yet.', water: 'You own no open water yet.',
@@ -15,9 +15,10 @@ const NOWHERE: Record<Site, string> = {
 export class Hud {
   private coins = el('b.count');
   private income = el('span.plus');
-  private people = el('b.count');
-  private turn = el('div.turn');
+  private clock = el('div.stat.clock');
+  private goalButton: HTMLButtonElement;
   private goal = el('div.goal', { role: 'status' });
+  private goalOpen = false;
   private bar: HTMLElement;
   private under: HTMLElement;
   private top: HTMLElement;
@@ -31,14 +32,15 @@ export class Hud {
   private toastBox = el('div.toast', { role: 'status' });
   private shown = 0;
   private purse = 0;
-  private cardFor = new Map<Kind, HTMLElement>();
+  private cardFor = new Map<Tool, HTMLElement>();
   private cardsKey = '';
 
   constructor(private root: HTMLElement, private picture: Pictures, private on: Handlers, private resized: () => void) {
+    this.goalButton = el('button.stat.aim', { onclick: () => this.openGoal(!this.goalOpen) });
     this.bar = el('div.row', {},
       el('div.stat', { title: 'Coins' }, icon('coin'), this.coins, this.income),
-      el('div.stat', { title: 'Residents' }, icon('people'), this.people),
-      this.turn,
+      this.goalButton,
+      this.clock,
       el('button.round', { onclick: on.menu, ariaLabel: 'Menu' }, icon('menu')));
     this.under = el('div.under', {}, this.goal, this.tip, this.toastBox);
     this.top = el('header.hud', {}, this.bar, this.under);
@@ -73,51 +75,70 @@ export class Hud {
     this.coins.textContent = String(Math.round(this.shown));
   }
 
-  refresh(s: State, o: { kind: Kind | null; at: number | null; busy: boolean; instantly?: boolean }) {
+  refresh(s: State, o: { kind: Tool | null; at: number | null; busy: boolean; instantly?: boolean }) {
     dress(this.root, s.mayor);
     const c = city(s);
     this.purse = s.coins;
     if (o.instantly) { this.shown = s.coins; this.coins.textContent = String(s.coins); }
     this.income.textContent = signed(c.income);
-    this.people.textContent = String(c.residents);
-    this.turn.replaceChildren(el('small', {}, 'Turn'), el('span', {}, el('b', {}, String(s.turn)), `/${TURNS}`));
-    const now = progress(s.target.goal, c);
-    const { amount } = s.target;
-    const left = deadline(s) - s.turn;
-    // While you choose the next target, the old one is over
-    this.goal.style.display = s.offer ? 'none' : '';
-    this.goal.className = `goal${now >= amount ? ' met' : left === 0 ? ' late' : ''}`;
-    this.goal.replaceChildren(
-      el('div', {}, el('b', {}, goalText(s.target.goal, amount)), el('small', {}, left ? `By the end of turn ${deadline(s)}, for ${rewardText(s.target)}` : `Checked when you end this turn`)),
-      now >= amount ? el('span.state', {}, icon('check')) : el('span.count', {}, `${now}/${amount}`),
-      el('i.bar', {}, el('i', { style: `width:${Math.min(100, (100 * now) / amount)}%` })));
+    const { target: t } = s;
+    const now = progress(t.goal, c);
+    this.goalButton.ariaLabel = `Goal: ${goalText(t.goal, t.amount)}. You have ${now}.`;
+    this.goalButton.style.setProperty('--share', `${Math.min(100, (100 * now) / t.amount)}%`);
+    this.goalButton.replaceChildren(icon(GOAL_ICON[t.goal]), el('b.count', {}, String(now)), el('span', {}, `/${t.amount}`));
+    this.goalButton.classList.toggle('off', !!s.offer);
+    // The word "turns" makes room once the numbers get long
+    const digits = `${s.coins}${c.income}${now}${t.amount}${s.clock}`.length;
+    this.clock.className = `stat clock${s.clock <= 2 ? ' late' : ''}${digits > 8 ? ' tight' : ''}${digits > 11 ? ' full' : ''}`;
+    this.clock.title = 'Turns left';
+    this.clock.replaceChildren(icon('clock'), el('b.count', {}, String(s.clock)), el('span', {}, s.clock === 1 ? 'turn' : 'turns'));
+    if (s.offer) this.goalOpen = false;
+    this.goalButton.setAttribute('aria-expanded', String(this.goalOpen));
+    this.goal.replaceChildren(...(this.goalOpen ? [
+      el('div', {}, el('b', {}, goalText(t.goal, t.amount)), el('small', {}, goalHint[t.goal])),
+      stars(t.stars),
+      el('p', {}, `Meet it within ${plural(s.clock, 'turn')} to get ${rewardText(t)}.`),
+      el('p.sum', {}, `${plural(starsOf(s), 'star')} so far${starsOf(s) < WIN ? `, ${WIN} to win` : ''}. ${plural(c.residents, 'resident')} in ${plural(c.towns, 'town')}.`),
+    ] : []));
     this.endButton.disabled = o.busy;
     this.ideasButton.disabled = o.busy;
     this.ideasButton.classList.toggle('rich', IDEAS.some((i) => canLearn(s, i) && ideaCost(s, i) <= s.coins));
-    const end = o.busy ? 'Please wait' : s.turn === TURNS ? 'Finish the game' : 'End turn';
+    const last = s.clock === 1;
+    const end = o.busy ? 'Please wait' : last ? 'End the last turn' : 'End turn';
     if (this.endButton.ariaLabel !== end) {
       this.endButton.ariaLabel = end;
-      this.endButton.replaceChildren(icon(o.busy ? 'wait' : s.turn === TURNS ? 'check' : 'next'));
+      this.endButton.replaceChildren(icon(o.busy ? 'wait' : last ? 'check' : 'next'));
       this.endButton.classList.toggle('busy', o.busy);
     }
     this.drawCards(s, o.kind, o.at);
   }
 
-  private drawCards(s: State, picked: Kind | null, at: number | null) {
-    const known = buildable.filter((k) => unlocked(s, k));
+  closeGoal() {
+    this.goalOpen = false;
+  }
+
+  private openGoal(open: boolean) {
+    this.goalOpen = open;
+    this.on.goal();
+    if (open) replay(this.goal, 'rise');
+  }
+
+  private drawCards(s: State, picked: Tool | null, at: number | null) {
+    const open = buildable.filter((k) => unlocked(s, k));
+    const known: Tool[] = [...open.slice(0, 1), 'road', 'scout', ...open.slice(1)];
     // With a tile chosen, what fits there comes first
-    const fits = (k: Kind) => at === null || canPlace(s, at, k);
+    const fits = (k: Tool) => at === null || (!isTool(k) && canPlace(s, at, k));
     const free = at !== null && mine(s, at) && known.some(fits);
     const list = free && !picked ? [...known.filter(fits), ...known.filter((k) => !fits(k))] : known;
-    const key = list.join();
+    const key = `${s.mayor}/${list.join()}`;
     if (key !== this.cardsKey) {
       this.cardsKey = key;
-      this.cardFor = new Map(list.map((k) => [k, el('button.card', { onclick: () => this.on.pick(k) }, this.picture(lookFor(k)), el('b', {}, INFO[k].name), el('span.price', {}, icon('coin'), el('span')))]));
+      this.cardFor = new Map(list.map((k) => [k, el('button.card', { onclick: () => this.on.pick(k) }, this.picture(k === 'scout' ? `scout-${s.mayor}` : lookFor(k)), el('b', {}, isTool(k) ? TOOL[k].name : INFO[k].name), el('span.price', {}, icon('coin'), el('span')))]));
       this.cards.replaceChildren(...this.cardFor.values());
       this.cards.scrollLeft = 0;
     }
     for (const [k, card] of this.cardFor) {
-      const price = costOf(s, k);
+      const price = k === 'road' ? ROAD_COST : k === 'scout' ? scoutCost(s) : costOf(s, k);
       card.classList.toggle('picked', k === picked);
       card.setAttribute('aria-pressed', String(k === picked));
       card.classList.toggle('dear', price > s.coins);
@@ -149,6 +170,18 @@ export class Hud {
     this.setDetail(this.head(INFO[kind].name), el('p', {}, ...rich(INFO[kind].rule), hint ? el('span.warn', {}, ` ${hint}`) : ''), reaches(kind));
   }
 
+  /** A road or a scout. With `ready`, there is something to build. */
+  tool(kind: keyof typeof TOOL, text: string, ready: { label: string; price: number; ok: boolean } | null, warn = '') {
+    this.setDetail(this.head(TOOL[kind].name), el('p', {}, ...rich(text), warn ? el('span.warn', {}, ` ${warn}`) : ''),
+      ready && el('button.wide.primary.build', { disabled: !ready.ok, onclick: this.on.build }, ready.ok ? ready.label : 'Not enough coins', el('span.price', {}, icon('coin'), String(ready.price))));
+  }
+
+  /** A scout on the map. */
+  scout(steps: number, text: string, stop: (() => void) | null) {
+    this.setDetail(this.head('Scout', el('div.facts', {}, el('span', {}, icon('scout'), plural(Math.ceil(steps), 'step')))), el('p', {}, text),
+      stop && el('div.actions', {}, el('button.wide.slim', { onclick: stop }, 'Stop here')));
+  }
+
   /** A building is hovering over a tile. */
   preview(kind: Kind, price: number, text: string, affordable: boolean) {
     this.setDetail(this.head(INFO[kind].name), el('p', {}, ...rich(text)),
@@ -163,10 +196,10 @@ export class Hud {
       a.earns !== undefined && (a.earns > 0 || a.reasons.length) ? el('span', {}, icon('coin'), String(a.earns)) : null);
     this.setDetail(this.head(a.title, facts.childElementCount ? facts : null),
       ...(a.reasons.length > 0 ? [el('div.reasons', {}, ...a.reasons.map((r) => el('span', {}, `${r.text} `, el(`b.${r.amount < 0 ? 'bad' : 'good'}`, {}, signed(r.amount)))))] : []),
-      a.bar ? el('div.fill', {}, el('i.bar', {}, el('i', { style: `width:${(100 * a.bar.now) / a.bar.of}%` })), el('span', {}, a.bar.text)) : null,
+      a.bar ? el('div.fill', {}, el('i.bar', {}, el('i', { style: `width:${Math.max(0, (100 * a.bar.now) / a.bar.of)}%` })), el('span', {}, a.bar.text)) : null,
       el('p', {}, ...rich(a.text), note ? el('span.owner', {}, ` ${note}`) : ''),
       kind && reaches(kind),
-      ...(actions.length ? [el('div.actions', {}, ...actions.map((x) => el(x.main ? 'button.wide.primary.build' : 'button.wide.slim', { disabled: !x.ok, onclick: x.run }, x.label, el('span.price', {}, icon('coin'), String(x.price)))))] : []));
+      ...(actions.length ? [el('div.actions', {}, ...actions.map((x) => el(x.main ? 'button.wide.primary.build' : 'button.wide.slim', { disabled: !x.ok, onclick: x.run }, x.label, x.price ? el('span.price', {}, icon('coin'), String(x.price)) : null)))] : []));
   }
 
   /** First-game advice, below the numbers. */
@@ -182,9 +215,9 @@ export class Hud {
     this.resized();
   }
 
-  nudge(what: Kind | 'end' | 'build' | 'ideas' | null) {
+  nudge(what: Tool | 'end' | 'build' | 'ideas' | 'goal' | null) {
     this.root.querySelectorAll('.nudge').forEach((n) => n.classList.remove('nudge'));
-    const node = what === 'end' ? this.endButton : what === 'ideas' ? this.ideasButton : what === 'build' ? this.detail.querySelector('.build') : what ? this.cardFor.get(what as Kind) : null;
+    const node = what === 'end' ? this.endButton : what === 'ideas' ? this.ideasButton : what === 'goal' ? this.goalButton : what === 'build' ? this.detail.querySelector('.build') : what ? this.cardFor.get(what as Tool) : null;
     node?.classList.add('nudge');
   }
 

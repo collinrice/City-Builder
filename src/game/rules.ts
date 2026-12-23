@@ -1,5 +1,5 @@
 /** The game itself: no rendering, no storage. People and the test player play by exactly these rules. */
-import { GOALS, HAPPY, HOMES, IDEA, IDEAS, INFO, KINDS, STAGE, TOWNS, TURNS, WIDE, rise, type Goal, type Idea, type Kind, type Level, type MapType, type Mayor, type Perk } from './content';
+import { GOALS, HAPPY, HOMES, IDEA, IDEAS, INFO, KINDS, WIDE, needFor, perksFor, rise, type Goal, type Idea, type Kind, type Level, type MapType, type Mayor, type Perk } from './content';
 import { seeded } from './random';
 
 export type Ground = 'grass' | 'sand' | 'water' | 'mountain';
@@ -13,19 +13,23 @@ export interface Tile {
   kind: Kind | null;
   /** Homes only: 1 to 4. */
   level: number;
-  road: boolean;
 }
 
 export interface Town {
   at: number;
   name: string;
-  /** Connected to the capital by road, so it is yours. */
+  /** A scout has been here, so it is yours. */
   joined: boolean;
+  /** Connected to the capital by road, so it pays. */
+  linked: boolean;
   level: number;
   perks: Perk[];
 }
 
-export interface Target { goal: Goal; amount: number; reward: { coins?: number; idea?: true } }
+/** A scout walks on tiles. `to` is where it is going, `steps` what it has left this turn. */
+export interface Scout { at: number; to: number | null; steps: number }
+
+export interface Target { goal: Goal; amount: number; stars: 1 | 2 | 3; turns: number; coins?: number; idea?: true; scout?: true }
 
 export interface State {
   seed: number;
@@ -36,34 +40,37 @@ export interface State {
   tiles: Tile[];
   /** The first one is the capital. */
   towns: Town[];
+  scouts: Scout[];
+  /** Pieces of road, each on the line between two tiles. See `piece`. */
+  roads: number[];
   coins: number;
   ideas: Idea[];
   /** Ideas that can be learned for free. */
   gifts: number;
   /** One character per tile: '1' once it has been explored. */
   seen: string;
-  /** Score at the end of every turn. */
-  history: number[];
   turn: number;
+  /** Turns left, this one included. */
+  clock: number;
   target: Target;
-  /** Two targets to choose from, right after one was met. */
-  offer: [Target, Target] | null;
+  /** Goals to choose from, right after one was met. */
+  offer: Target[] | null;
   /** Towns that reached a level and still wait for their reward. */
   picks: { town: number; level: number }[];
   met: Target[];
   done: boolean;
-  /** Set when the last target was missed. */
-  lost: boolean;
 }
 
 export const RUIN_COINS = 8;
 export const FILL_COST = 6;
-export const CAPITAL_COINS = 3;
 export const CLEAR_COST = 3;
-/** Coins for each tile of the first road, and how much every town you connect adds to that. */
-export const ROAD_COST = 4;
-export const ROAD_RISE = 2;
+export const CAPITAL_COINS = 3;
+/** Coins for a piece of road, one tile long. Bridges and mountain roads cost BRIDGE times as much. */
+export const ROAD_COST = 2;
 export const BRIDGE = 2;
+export const STEPS = 3;
+/** How far a scout sees. */
+export const SIGHT = 2;
 
 // --- Neighbors --------------------------------------------------------------
 
@@ -85,9 +92,6 @@ export function around(size: number, i: number, reach = 1): number[] {
 
 export const distance = (size: number, a: number, b: number) =>
   Math.max(Math.abs((a % size) - (b % size)), Math.abs(((a / size) | 0) - ((b / size) | 0)));
-
-/** The 4 tiles that share an edge. */
-export const sides = (size: number, i: number) => around(size, i).filter((j) => i % size === j % size || ((i / size) | 0) === ((j / size) | 0));
 
 export const mine = (s: State, i: number) => s.tiles[i].town >= 0 && s.towns[s.tiles[i].town].joined;
 
@@ -149,7 +153,7 @@ export function earns(s: State, i: number, why?: Reason[]): number {
   switch (kind) {
     case 'hall': {
       const t = s.towns[town];
-      if (!t.joined) break;
+      if (!t.linked) break;
       add('Town level', t.level);
       if (!town) add('Capital', CAPITAL_COINS);
       add('Town reward', t.perks.reduce((n, p) => n + (p.income ?? 0), 0));
@@ -187,87 +191,76 @@ export const residentsOf = (s: State, town: number) => landOf(s, town).reduce((n
 export interface City {
   residents: number;
   income: number;
+  /** Towns that are yours, and how many of them have a road to the capital. */
   towns: number;
+  linked: number;
   /** Level of the biggest town. */
   level: number;
-  /** All town levels added up. */
-  levels: number;
   /** Homes with at least HAPPY happiness. */
   happy: number;
-  /** Sum of every home's happiness, between 0 and 10 each. */
-  joy: number;
 }
 
 export function city(s: State): City {
-  const c: City = { residents: 0, income: 0, towns: 0, level: 0, levels: 0, happy: 0, joy: 0 };
+  const c: City = { residents: 0, income: 0, towns: 0, linked: 0, level: 0, happy: 0 };
   s.tiles.forEach((t, i) => {
     if (!t.kind || !mine(s, i)) return;
     if (t.kind === 'home') {
-      const h = happiness(s, i);
       c.residents += residentsAt(t);
-      if (h >= HAPPY) c.happy++;
-      c.joy += Math.max(0, Math.min(10, h));
+      if (happiness(s, i) >= HAPPY) c.happy++;
     } else c.income += earns(s, i);
   });
-  for (const t of s.towns) if (t.joined) { c.towns++; c.levels += t.level; c.level = Math.max(c.level, t.level); }
+  for (const t of s.towns) if (t.joined) { c.towns++; if (t.linked) c.linked++; c.level = Math.max(c.level, t.level); }
   return c;
 }
 
-export const POINTS = { resident: 2, joy: 1, level: 5, income: 2, idea: [0, 5, 10, 15], target: 20 };
+// --- Goals ----------------------------------------------------------------------------
 
-export interface Score { residents: number; happiness: number; towns: number; income: number; ideas: number; targets: number; total: number }
+export const starsOf = (s: State) => s.met.reduce((n, t) => n + t.stars, 0);
+export const progress = (goal: Goal, c: City) => ({ residents: c.residents, linked: c.linked, level: c.level, income: c.income, happy: c.happy })[goal];
 
-export function score(s: State, c = city(s)): Score {
-  const out = {
-    residents: c.residents * POINTS.resident, happiness: c.joy * POINTS.joy, towns: c.levels * POINTS.level, income: c.income * POINTS.income,
-    ideas: s.ideas.reduce((n, i) => n + POINTS.idea[IDEA[i].tier], 0), targets: s.met.length * POINTS.target,
-  };
-  return { ...out, total: Object.values(out).reduce((a, b) => a + b, 0) };
-}
-
-// --- Targets --------------------------------------------------------------------------
-
-export const progress = (goal: Goal, c: City) => ({ residents: c.residents, towns: c.towns, level: c.level, income: c.income, happy: c.happy })[goal];
-/** The turn at whose end the current target is checked. */
-export const deadline = (s: State) => Math.ceil(s.turn / STAGE) * STAGE;
-
-/** What each target asks for at turns 5, 10, 15 and 20, by difficulty. */
-export const ASK: Record<Level, Record<Goal, [number, number, number, number]>> = {
-  easy: { residents: [4, 11, 21, 42], towns: [2, 3, 4, 5], level: [2, 2, 3, 4], income: [7, 16, 28, 42], happy: [1, 2, 5, 9] },
-  normal: { residents: [5, 13, 30, 58], towns: [2, 4, 6, 7], level: [2, 2, 3, 4], income: [9, 20, 36, 55], happy: [1, 3, 7, 12] },
-  hard: { residents: [6, 17, 38, 78], towns: [2, 5, 7, 8], level: [2, 3, 4, 5], income: [10, 26, 48, 74], happy: [2, 4, 10, 16] },
-};
-
-/** Villages that a road could reach with what you know now, yours included. */
-function reachable(s: State) {
-  const bridges = s.ideas.includes('engineering');
-  const seen = new Set<number>([s.towns[0].at]);
-  const todo = [s.towns[0].at];
-  for (let i = todo.pop(); i !== undefined; i = todo.pop()) for (const j of sides(s.size, i)) if (!seen.has(j) && roadable(s, j, bridges)) { seen.add(j); todo.push(j); }
-  return s.towns.filter((t) => t.joined || seen.has(t.at)).length;
-}
-
-export function offers(s: State, stage: number): [Target, Target] {
-  const random = seeded(s.seed * 31 + stage * 977);
-  const c = city(s);
-  const most = reachable(s);
-  const last = s.met.at(-1)?.goal;
-  const pool = GOALS.map((goal) => ({ goal, amount: ASK[s.level][goal][stage] }))
-    // A target that is already met, or cannot be, is no choice
-    .filter((t) => progress(t.goal, c) < t.amount && (t.goal !== 'towns' || t.amount <= most))
-    .map((t) => ({ t, order: random() + (t.goal === last ? 1 : 0) }))
-    .sort((a, b) => a.order - b.order)
-    .map((x) => x.t);
-  // When you are far ahead, ask for more residents and coins than usual
-  while (pool.length < 2) {
-    const goal = pool[0]?.goal === 'residents' ? 'income' : 'residents';
-    pool.push({ goal, amount: Math.ceil((progress(goal, c) * 1.35) / 5) * 5 });
+/** What a goal asks for: `step` counts the goals you have met, and more for a bold or daring one. */
+const EASE: Record<Level, number> = { easy: 0.8, normal: 1, hard: 1.2 };
+export function ask(level: Level, goal: Goal, step: number) {
+  const k = EASE[level];
+  switch (goal) {
+    case 'residents': return Math.round(8 * k * 1.55 ** step);
+    case 'income': return Math.round(12 * k * 1.5 ** step);
+    case 'happy': return Math.max(1, Math.round(2 * k * 1.42 ** step));
+    case 'level': return Math.round(2 + step * 0.65 * k);
+    case 'linked': return Math.round(2 + step * 0.9 * k);
   }
-  const coins = [0, 15, 30, 50][stage];
-  return [{ ...pool[0], reward: { coins } }, { ...pool[1], reward: s.ideas.length + s.gifts < IDEAS.length ? { idea: true } : { coins } }];
 }
 
-export const firstTarget = (level: Level): Target => ({ goal: 'residents', amount: ASK[level].residents[0], reward: { coins: 10 } });
+const TERMS = [{ stars: 1, turns: 3 }, { stars: 2, turns: 3 }, { stars: 3, turns: 4 }] as const;
+
+/** Three different goals: a safe one, a bold one and a daring one. */
+export function offers(s: State): Target[] {
+  const step = s.met.length;
+  const random = seeded(s.seed * 31 + step * 977);
+  const c = city(s);
+  const last = s.met.at(-1)?.goal;
+  const kinds = GOALS.map((goal) => ({ goal, order: random() + (goal === last ? 0.6 : 0) })).sort((a, b) => a.order - b.order).map((x) => x.goal);
+  const amount = (goal: Goal, n: number) => {
+    // If you are far ahead, a goal still asks for a little more than you have
+    const now = progress(goal, c);
+    return Math.max(ask(s.level, goal, step + n * 0.75), now + Math.max(1, Math.round(now * 0.12)));
+  };
+  return TERMS.map((terms, n) => {
+    const k = kinds.findIndex((g) => g !== 'linked' || amount(g, n) <= s.towns.length);
+    const [goal] = kinds.splice(k, 1);
+    const t: Target = { goal, amount: amount(goal, n), ...terms };
+    const idea = s.ideas.length + s.gifts < IDEAS.length;
+    if (n === 1) t.coins = 10 + step * 6;
+    else if (n === 2) {
+      if (idea && random() < 0.65) t.idea = true;
+      else if (random() < 0.5 && s.scouts.length < 3) t.scout = true;
+      else t.coins = 25 + step * 12;
+    }
+    return t;
+  });
+}
+
+export const firstTarget = (level: Level): Target => ({ goal: 'residents', amount: ask(level, 'residents', 0), stars: 1, turns: 3, coins: 10 });
 
 // --- What can be done ---------------------------------------------------------
 
@@ -304,68 +297,199 @@ export const canFill = (s: State, i: number) => {
 
 export const canClear = (s: State, i: number) => mine(s, i) && !!s.tiles[i].kind && s.tiles[i].kind !== 'hall';
 
-// --- Roads ----------------------------------------------------------------------------
+export const scoutCost = (s: State) => 12 + 10 * (s.scouts.length - 1);
 
-function roadable(s: State, i: number, bridges: boolean) {
-  const t = s.tiles[i];
-  if (t.feature === 'wonder') return false;
-  if (t.town >= 0) return t.ground !== 'water' || !!t.kind || bridges;
-  if (t.ground === 'mountain') return bridges && !t.feature;
-  return t.ground !== 'water' || bridges;
+// --- Roads ----------------------------------------------------------------------------
+// Roads run along the lines between tiles, from corner to corner, so they never take up a tile.
+
+/** A piece of road between two neighboring corners, as one number. Corners count like tiles, on a grid one wider. */
+export const piece = (a: number, b: number) => Math.min(a, b) * 2 + (Math.abs(a - b) === 1 ? 0 : 1);
+export const ends = (size: number, p: number): [number, number] => [p >> 1, (p >> 1) + (p & 1 ? size + 1 : 1)];
+/** The tiles on both sides of a piece, or null along the edge of the map. */
+export function flanks(size: number, p: number): [number, number] | null {
+  const x = (p >> 1) % (size + 1);
+  const y = Math.floor((p >> 1) / (size + 1));
+  if (p & 1) return x < 1 || x >= size || y >= size ? null : [y * size + x - 1, y * size + x];
+  return y < 1 || y >= size || x >= size ? null : [(y - 1) * size + x, y * size + x];
+}
+export function cornersOf(size: number, i: number) {
+  const a = Math.floor(i / size) * (size + 1) + (i % size);
+  return [a, a + 1, a + size + 1, a + size + 2];
+}
+function nextCorners(size: number, a: number) {
+  const x = a % (size + 1);
+  return [x > 0 ? a - 1 : -1, x < size ? a + 1 : -1, a - size - 1, a + size + 1].filter((b) => b >= 0 && b < (size + 1) ** 2);
 }
 
-export interface Road { path: number[]; price: number }
+/** Open water or mountains on both sides need Engineering. */
+export function rough(s: State, p: number) {
+  const f = flanks(s.size, p);
+  return !!f && (['water', 'mountain'] as const).some((g) => f.every((i) => s.tiles[i].ground === g && s.tiles[i].kind !== 'harbor'));
+}
 
-export const roadPrice = (s: State) => ROAD_COST + ROAD_RISE * (s.towns.filter((t) => t.joined).length - 1);
+export interface Road { pieces: number[]; price: number }
 
-/** The cheapest road from any of your towns to a village, or null when there is none yet. */
-export function roadTo(s: State, town: number): Road | null {
-  const goal = s.towns[town];
-  if (goal.joined) return null;
-  const bridges = s.ideas.includes('engineering');
-  const step = roadPrice(s);
-  const n = s.tiles.length;
-  const cost = new Array<number>(n).fill(Infinity);
-  const from = new Array<number>(n).fill(-1);
+/** Every corner a new road could reach, with the cheapest way there. Roads always grow out from the capital's network. */
+export function roadsFrom(s: State): Map<number, Road> {
+  const best = new Map<number, Road>();
   const open: number[] = [];
-  s.towns.forEach((t) => { if (t.joined) { cost[t.at] = 0; open.push(t.at); } });
+  const start = (c: number) => { if (!best.has(c)) { best.set(c, { pieces: [], price: 0 }); open.push(c); } };
+  linkedCorners(s).forEach(start);
+  const value = (r: Road) => r.price + r.pieces.length * 0.01;
+  while (open.length) {
+    let k = 0;
+    for (let a = 1; a < open.length; a++) if (value(best.get(open[a])!) < value(best.get(open[k])!)) k = a;
+    const a = open.splice(k, 1)[0];
+    const from = best.get(a)!;
+    for (const b of nextCorners(s.size, a)) {
+      const p = piece(a, b);
+      const price = piecePrice(s, p);
+      if (price === Infinity) continue;
+      const road = { pieces: [...from.pieces, p], price: from.price + price };
+      const old = best.get(b);
+      if (old && value(old) <= value(road)) continue;
+      best.set(b, road);
+      if (!open.includes(b)) open.push(b);
+    }
+  }
+  for (const [c, r] of best) if (!r.pieces.length) best.delete(c);
+  return best;
+}
+
+/** What one piece costs, or Infinity where none can go. */
+export function piecePrice(s: State, p: number) {
+  const f = flanks(s.size, p);
+  if (!f || s.roads.includes(p) || f.some((i) => s.seen[i] !== '1')) return Infinity;
+  if (!rough(s, p)) return ROAD_COST;
+  return s.ideas.includes('engineering') ? ROAD_COST * BRIDGE : Infinity;
+}
+
+/** The price of a road, laid piece by piece from the network on. Infinity if the pieces do not hang together. */
+export function roadPrice(s: State, pieces: number[]) {
+  const reached = linkedCorners(s);
+  let price = pieces.length && new Set(pieces).size === pieces.length ? 0 : Infinity;
+  for (const p of pieces) {
+    const [a, b] = ends(s.size, p);
+    if (!reached.has(a) && !reached.has(b)) return Infinity;
+    reached.add(a).add(b);
+    price += piecePrice(s, p);
+  }
+  return price;
+}
+
+/** Where a road could go on from these corners: each next corner, and the piece that leads there. */
+export function nextPieces(s: State, from: Iterable<number>): Map<number, number> {
+  const out = new Map<number, number>();
+  const start = new Set(from);
+  for (const a of start) for (const b of nextCorners(s.size, a)) if (!start.has(b) && !out.has(b) && piecePrice(s, piece(a, b)) < Infinity) out.set(b, piece(a, b));
+  return out;
+}
+
+/** The cheapest road that would connect a town to the capital, or null. */
+export function roadToTown(s: State, town: number, all = roadsFrom(s)): Road | null {
+  let best: Road | null = null;
+  for (const to of cornersOf(s.size, s.towns[town].at)) { const r = all.get(to); if (r && (!best || r.price < best.price)) best = r; }
+  return best;
+}
+
+/** All corners that hang together with the capital. Your town centers join their own corners. */
+export function linkedCorners(s: State) {
+  const near = new Map<number, number[]>();
+  const join = (a: number, b: number) => { near.set(a, [...(near.get(a) ?? []), b]); near.set(b, [...(near.get(b) ?? []), a]); };
+  for (const p of s.roads) join(...ends(s.size, p));
+  for (const t of s.towns) if (t.joined) { const [a, ...rest] = cornersOf(s.size, t.at); rest.forEach((b) => join(a, b)); }
+  const found = new Set([cornersOf(s.size, s.towns[0].at)[0]]);
+  for (const a of found) for (const b of near.get(a) ?? []) found.add(b);
+  return found;
+}
+
+// --- Scouts -----------------------------------------------------------------------------
+
+/** Tiles that touch a road. Walking from one to the next is twice as fast. */
+const beside = (s: State) => new Set(s.roads.flatMap((p) => flanks(s.size, p) ?? []));
+
+/** What a step onto a tile takes. Nobody knows what lies under the clouds. */
+function stepCost(s: State, road: Set<number>, from: number, to: number) {
+  if (road.has(from) && road.has(to)) return 0.5;
+  const t = s.tiles[to];
+  return s.seen[to] === '1' && (t.ground === 'water' || t.ground === 'mountain') ? 2 : 1;
+}
+
+/** Distance in steps from a tile to every other, and the way there. */
+export function walks(s: State, start: number) {
+  const road = beside(s);
+  const cost = new Array<number>(s.tiles.length).fill(Infinity);
+  const from = new Array<number>(s.tiles.length).fill(-1);
+  cost[start] = 0;
+  const open = [start];
   while (open.length) {
     let k = 0;
     for (let a = 1; a < open.length; a++) if (cost[open[a]] < cost[open[k]]) k = a;
     const i = open.splice(k, 1)[0];
-    if (i === goal.at) break;
-    for (const j of sides(s.size, i)) {
-      const t = s.tiles[j];
-      if (!roadable(s, j, bridges) || s.seen[j] !== '1') continue;
-      // Another village would have to be connected first
-      if (t.town >= 0 && t.town !== town && !s.towns[t.town].joined) continue;
-      const wild = t.town < 0 && !t.road;
-      const rough = t.ground === 'water' || t.ground === 'mountain';
-      // Within towns the way is free. The tiny extra keeps roads short, and on flat ground where there is a choice
-      const c = cost[i] + (wild ? step * (rough ? BRIDGE : 1) : 0) + (rough || t.kind ? 0.03 : 0.01);
-      if (c < cost[j]) { cost[j] = c; from[j] = i; if (!open.includes(j)) open.push(j); }
+    for (const j of around(s.size, i)) {
+      const straight = i % s.size === j % s.size || ((i / s.size) | 0) === ((j / s.size) | 0);
+      const c = cost[i] + stepCost(s, road, i, j) + (straight ? 0 : 0.001);
+      if (c >= cost[j]) continue;
+      cost[j] = c;
+      from[j] = i;
+      if (!open.includes(j)) open.push(j);
     }
   }
-  if (cost[goal.at] === Infinity) return null;
-  const path: number[] = [];
-  for (let i = from[goal.at]; i >= 0 && from[i] >= 0; i = from[i]) path.unshift(i);
-  return { path, price: Math.max(step, Math.floor(cost[goal.at])) };
+  return { cost, way: (to: number) => { const out: number[] = []; for (let i = to; i !== start && i >= 0; i = from[i]) out.unshift(i); return out; } };
+}
+
+/** Walks as far as this turn allows. A last step may be longer than what is left. */
+function walk(s: State, n: number, out: Outcome) {
+  const u = s.scouts[n];
+  const path = [u.at];
+  while (u.to !== null && u.steps > 0) {
+    const next = walks(s, u.at).way(u.to)[0];
+    if (next === undefined) break;
+    u.steps = Math.max(0, u.steps - stepCost(s, beside(s), u.at, next));
+    u.at = next;
+    path.push(next);
+    out.revealed.push(...reveal(s, [next], SIGHT));
+    out.ruins.push(...search(s, [next]));
+    const { town } = s.tiles[next];
+    if (town >= 0 && !s.towns[town].joined) {
+      s.towns[town].joined = true;
+      out.opened.push(town);
+      out.revealed.push(...reveal(s, [s.towns[town].at], SIGHT));
+    }
+    if (u.at === u.to) u.to = null;
+  }
+  if (path.length > 1) out.walked.push({ scout: n, path });
 }
 
 // --- Doing it -------------------------------------------------------------------
 
 export type Action =
   | { do: 'place'; at: number; kind: Kind }
-  | { do: 'road'; town: number }
+  | { do: 'road'; pieces: number[] }
+  | { do: 'hire'; at: number }
+  | { do: 'walk'; scout: number; to: number }
   | { do: 'learn'; idea: Idea }
   | { do: 'fill'; at: number }
   | { do: 'clear'; at: number };
 
+/** Everything that happened because of one action. */
 export interface Outcome {
   revealed: number[];
   /** Tiles where ruins were found. Each gives RUIN_COINS. */
   ruins: number[];
+  walked: { scout: number; path: number[] }[];
+  /** Villages that became yours. */
+  opened: number[];
+  /** Towns that now have a road to the capital. */
+  linked: number[];
+  /** Homes that changed, and by how many residents. */
+  homes: { at: number; residents: number }[];
+  /** Towns that reached a new level. */
+  grown: number[];
+  /** The goal that was met. */
+  met: Target | null;
 }
+const nothing = (): Outcome => ({ revealed: [], ruins: [], walked: [], opened: [], linked: [], homes: [], grown: [], met: null });
 
 export function reveal(s: State, from: number[], reach: number): number[] {
   const seen = s.seen.split('');
@@ -378,18 +502,28 @@ export function reveal(s: State, from: number[], reach: number): number[] {
 }
 
 export function priceOf(s: State, a: Action): number {
-  if (a.do === 'place') return costOf(s, a.kind);
-  if (a.do === 'learn') return ideaCost(s, a.idea);
-  if (a.do === 'road') return roadTo(s, a.town)?.price ?? Infinity;
-  return a.do === 'fill' ? FILL_COST : CLEAR_COST;
+  switch (a.do) {
+    case 'place': return costOf(s, a.kind);
+    case 'learn': return ideaCost(s, a.idea);
+    case 'road': return roadPrice(s, a.pieces);
+    case 'hire': return scoutCost(s);
+    case 'walk': return 0;
+    case 'fill': return FILL_COST;
+    case 'clear': return CLEAR_COST;
+  }
 }
 
 export function allowed(s: State, a: Action): boolean {
   if (s.done || s.offer || s.picks.length || s.coins < priceOf(s, a)) return false;
-  if (a.do === 'place') return canPlace(s, a.at, a.kind);
-  if (a.do === 'learn') return canLearn(s, a.idea);
-  if (a.do === 'road') return true;
-  return a.do === 'fill' ? canFill(s, a.at) : canClear(s, a.at);
+  switch (a.do) {
+    case 'place': return canPlace(s, a.at, a.kind);
+    case 'learn': return canLearn(s, a.idea);
+    case 'road': return true;
+    case 'hire': return mine(s, a.at) && s.tiles[a.at].kind === 'hall';
+    case 'walk': return !!s.scouts[a.scout] && a.to >= 0 && a.to < s.tiles.length;
+    case 'fill': return canFill(s, a.at);
+    case 'clear': return canClear(s, a.at);
+  }
 }
 
 const flat = (s: State) => (s.map === 'desert' ? 'sand' : 'grass') as Ground;
@@ -404,113 +538,98 @@ function search(s: State, tiles: number[]) {
 /** Changes the state. Returns null if the action is not allowed. */
 export function act(s: State, a: Action): Outcome | null {
   if (!allowed(s, a)) return null;
-  const nothing: Outcome = { revealed: [], ruins: [] };
-  if (a.do === 'learn') {
-    if (s.gifts > 0) s.gifts--;
-    else s.coins -= ideaCost(s, a.idea);
-    s.ideas.push(a.idea);
-    return nothing;
-  }
-  if (a.do === 'road') {
-    const { path, price } = roadTo(s, a.town)!;
-    s.coins -= price;
-    for (const i of path) {
-      const t = s.tiles[i];
-      // In towns, fields and woods stay: the road runs through them
-      if (t.town >= 0) { if (!t.kind && t.ground !== 'mountain') t.road = true; continue; }
-      if (t.feature !== 'ruin') t.feature = null;
-      if (t.ground === 'mountain') t.ground = flat(s);
-      t.road = true;
+  const out = nothing();
+  if (a.do === 'learn' && s.gifts > 0) s.gifts--;
+  else s.coins -= priceOf(s, a);
+  switch (a.do) {
+    case 'learn': s.ideas.push(a.idea); break;
+    case 'road': s.roads.push(...a.pieces); break;
+    case 'hire': s.scouts.push({ at: a.at, to: null, steps: STEPS }); break;
+    case 'walk': {
+      s.scouts[a.scout].to = a.to === s.scouts[a.scout].at ? null : a.to;
+      walk(s, a.scout, out);
+      break;
     }
-    const town = s.towns[a.town];
-    town.joined = true;
-    const land = landOf(s, a.town);
-    return { ruins: search(s, [...path, ...land]), revealed: reveal(s, [...path, town.at], 4) };
+    case 'fill': s.tiles[a.at].ground = flat(s); break;
+    case 'clear': Object.assign(s.tiles[a.at], { kind: null, level: 0 }); break;
+    case 'place': {
+      const t = s.tiles[a.at];
+      t.kind = a.kind;
+      t.level = a.kind === 'home' ? 1 : 0;
+      if (t.feature === 'forest') t.feature = null;
+    }
   }
-  s.coins -= priceOf(s, a);
-  const t = s.tiles[a.at];
-  if (a.do === 'fill') t.ground = flat(s);
-  else if (a.do === 'clear') { t.kind = null; t.level = 0; }
-  else {
-    t.kind = a.kind;
-    t.level = a.kind === 'home' ? 1 : 0;
-    t.road = false;
-    if (t.feature === 'forest') t.feature = null;
-  }
-  return nothing;
+  return settle(s, out);
 }
 
-export function pickPerk(s: State, which: 0 | 1) {
-  const p = s.picks.shift();
-  if (!p) return;
-  const perk = TOWNS[p.level - 1].perks![which];
-  if (perk.coins) s.coins += perk.coins;
-  else s.towns[p.town].perks.push(perk);
-}
-
-export function pickTarget(s: State, which: 0 | 1) {
-  if (!s.offer) return;
-  s.target = s.offer[which];
-  s.offer = null;
-}
-
-// --- Ending a turn ---------------------------------------------------------------------
-
-export interface TurnEnd {
-  homes: { at: number; up: boolean }[];
-  income: number;
-  /** Towns that reached a new level. */
-  grown: number[];
-  /** Tiles that were added to a town. */
-  land: number[];
-  revealed: number[];
-  ruins: number[];
-  /** Whether a target was checked, and how that went. */
-  target: { met: boolean; target: Target } | null;
-}
-
-/** Homes change, towns level up, coins come in, and every few turns the target is checked. */
-export function endTurn(s: State): TurnEnd {
-  const homes: TurnEnd['homes'] = [];
+/** Homes, towns and goals react at once to whatever has changed. */
+function settle(s: State, out: Outcome): Outcome {
   s.tiles.forEach((t, i) => {
     if (t.kind !== 'home' || !mine(s, i)) return;
-    const goal = levelFor(happiness(s, i), s.ideas);
-    if (goal !== t.level) homes.push({ at: i, up: goal > t.level });
+    const level = levelFor(happiness(s, i), s.ideas);
+    if (level === t.level) return;
+    out.homes.push({ at: i, residents: HOMES[level - 1].residents - HOMES[t.level - 1].residents });
+    t.level = level;
   });
-  for (const c of homes) s.tiles[c.at].level += c.up ? 1 : -1;
-
-  const { income } = city(s);
-  s.coins += income;
-
-  const out: TurnEnd = { homes, income, grown: [], land: [], revealed: [], ruins: [], target: null };
   s.towns.forEach((t, n) => {
-    if (!t.joined || t.level >= TOWNS.length || residentsOf(s, n) < TOWNS[t.level].residents) return;
-    t.level++;
-    out.grown.push(n);
-    s.picks.push({ town: n, level: t.level });
-    if (t.level !== WIDE) return;
-    // The corners stay out, so 20 tiles in all
-    const wide = around(s.size, t.at, 2).filter((j) => s.tiles[j].town < 0 && !(Math.abs((j % s.size) - (t.at % s.size)) === 2 && Math.abs(((j / s.size) | 0) - ((t.at / s.size) | 0)) === 2));
-    for (const j of wide) s.tiles[j].town = n;
-    out.land.push(...wide);
-    out.ruins.push(...search(s, wide));
-    out.revealed.push(...reveal(s, [t.at], 5));
+    if (!t.joined) return;
+    const people = residentsOf(s, n);
+    while (people >= needFor(t.level + 1)) {
+      t.level++;
+      s.picks.push({ town: n, level: t.level });
+      if (!out.grown.includes(n)) out.grown.push(n);
+      if (t.level !== WIDE) continue;
+      // The corners stay out, so 20 tiles in all
+      const wide = around(s.size, t.at, 2).filter((j) => s.tiles[j].town < 0 && !(Math.abs((j % s.size) - (t.at % s.size)) === 2 && Math.abs(((j / s.size) | 0) - ((t.at / s.size) | 0)) === 2));
+      for (const j of wide) s.tiles[j].town = n;
+      out.ruins.push(...search(s, wide));
+      out.revealed.push(...reveal(s, [t.at], 3));
+    }
   });
-
-  if (s.turn % STAGE === 0) {
-    const met = progress(s.target.goal, city(s)) >= s.target.amount;
-    out.target = { met, target: s.target };
-    if (met) {
-      s.met.push(s.target);
-      s.coins += s.target.reward.coins ?? 0;
-      if (s.target.reward.idea && s.ideas.length + s.gifts < IDEAS.length) s.gifts++;
-      if (s.turn < TURNS) s.offer = offers(s, s.turn / STAGE);
-    } else s.lost = true;
+  const side = linkedCorners(s);
+  s.towns.forEach((t, n) => {
+    if (t.linked || !t.joined || !cornersOf(s.size, t.at).some((c) => side.has(c))) return;
+    t.linked = true;
+    out.linked.push(n);
+  });
+  if (!s.offer && progress(s.target.goal, city(s)) >= s.target.amount) {
+    const t = s.target;
+    out.met = t;
+    s.met.push(t);
+    s.clock += t.turns;
+    s.coins += t.coins ?? 0;
+    if (t.idea && s.ideas.length + s.gifts < IDEAS.length) s.gifts++;
+    if (t.scout) s.scouts.push({ at: s.towns[0].at, to: null, steps: STEPS });
+    s.offer = offers(s);
   }
-  s.history.push(score(s).total);
-  if (s.lost || s.turn >= TURNS) { s.done = true; s.picks = []; }
-  else s.turn++;
   return out;
+}
+
+export function pickPerk(s: State, which: 0 | 1): Outcome {
+  const p = s.picks.shift();
+  if (!p) return nothing();
+  const perk = perksFor(p.level)[which];
+  if (perk.coins) s.coins += perk.coins;
+  else s.towns[p.town].perks.push(perk);
+  return settle(s, nothing());
+}
+
+export function pickTarget(s: State, which: number): Outcome {
+  if (s.offer) s.target = s.offer[which];
+  s.offer = null;
+  return settle(s, nothing());
+}
+
+/** Coins come in, the clock runs, and scouts walk on. The game ends when the clock does. */
+export function endTurn(s: State): Outcome & { income: number } {
+  const { income } = city(s);
+  const out = nothing();
+  s.coins += income;
+  s.clock--;
+  if (s.clock <= 0) { s.done = true; return { ...out, income }; }
+  s.turn++;
+  s.scouts.forEach((u, n) => { u.steps = STEPS; walk(s, n, out); });
+  return { ...settle(s, out), income };
 }
 
 // --- Previews ---------------------------------------------------------------------
@@ -523,8 +642,10 @@ export interface Preview {
   own: number;
   /** Happiness a new home would have here. */
   happy: number | null;
+  /** Change in residents, in this home and all others. */
+  residents: number;
   /** Other buildings whose coins or happiness would change. */
-  effects: { at: number; coins: number; happy: number }[];
+  effects: { at: number; coins: number; happy: number; residents: number }[];
 }
 
 /** What would happen if this were built, without building it. */
@@ -545,15 +666,19 @@ export function preview(s: State, i: number, kind: Kind): Preview {
   const own = earns(s, i);
   const happy = kind === 'home' ? happiness(s, i) : null;
   Object.assign(t, old);
+  const people = (h: number) => HOMES[levelFor(h, s.ideas) - 1].residents;
+  let residents = happy === null ? 0 : people(happy);
   const effects = near.flatMap((at, n) => {
     const a = after[n];
     const b = before[n];
     if (!a || !b) return [];
     const coins = a.coins - b.coins;
     const change = a.happy - b.happy;
-    return coins || change ? [{ at, coins, happy: change }] : [];
+    const more = s.tiles[at].kind === 'home' ? people(a.happy) - people(b.happy) : 0;
+    residents += more;
+    return coins || change ? [{ at, coins, happy: change, residents: more }] : [];
   });
-  return { cost: costOf(s, kind), own, happy, effects, coins: own + effects.reduce((n, e) => n + e.coins, 0) };
+  return { cost: costOf(s, kind), own, happy, effects, residents, coins: own + effects.reduce((n, e) => n + e.coins, 0) };
 }
 
 export const buildable = KINDS.filter((k) => k !== 'hall');

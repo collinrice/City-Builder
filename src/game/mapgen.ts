@@ -1,5 +1,5 @@
-import { MAYOR, NAMES, type Level, type MapType, type Mayor } from './content';
-import { around, distance, firstTarget, reveal, roadTo, type Feature, type Ground, type State, type Tile } from './rules';
+import { CLOCK, MAYOR, NAMES, type Level, type MapType, type Mayor } from './content';
+import { STEPS, around, distance, firstTarget, reveal, roadToTown, walks, type Feature, type Ground, type State, type Tile } from './rules';
 import { noise, seeded, type Random } from './random';
 
 export const SIZE = 13;
@@ -35,7 +35,7 @@ function terrain(map: MapType, size: number, random: Random): Tile[] {
   const wood = noise(random, size, 2.4);
   const rich = noise(random, size, 2.8);
   const xy = (i: number) => [i % size, (i / size) | 0] as const;
-  const tiles: Tile[] = Array.from({ length: n }, () => ({ ground: 'grass', feature: null, town: -1, kind: null, level: 0, road: false }));
+  const tiles: Tile[] = Array.from({ length: n }, () => ({ ground: 'grass', feature: null, town: -1, kind: null, level: 0 }));
   /** Picks the given share of tiles that score highest. */
   const top = (from: number[], share: number, value: (i: number) => number) =>
     [...from].sort((a, b) => value(b) - value(a)).slice(0, Math.round(n * share));
@@ -140,22 +140,22 @@ export function newGame({ mayor, level, map, seed }: Setup): State {
 
     const names = [...NAMES].sort(() => random() - 0.5);
     const s: State = {
-      seed, map, level, mayor, size, tiles, turn: 1, done: false, lost: false, coins: 16, ideas: [MAYOR[mayor].idea], gifts: 0, seen: '0'.repeat(size * size), history: [],
+      seed, map, level, mayor, size, tiles, turn: 1, clock: CLOCK, done: false, coins: 16, roads: [], scouts: [{ at: spots[0], to: null, steps: STEPS }], ideas: [MAYOR[mayor].idea], gifts: 0, seen: '0'.repeat(size * size),
       target: firstTarget(level), offer: null, picks: [], met: [],
-      towns: spots.map((at, n) => ({ at, name: n ? names[n] : MAYOR[mayor].city, joined: !n, level: 1, perks: [] })),
+      towns: spots.map((at, n) => ({ at, name: n ? names[n] : MAYOR[mayor].city, joined: !n, linked: !n, level: 1, perks: [] })),
     };
     spots.forEach((at, n) => {
       Object.assign(tiles[at], { kind: 'hall', feature: null, town: n });
       for (const j of around(size, at)) { tiles[j].town = n; if (tiles[j].feature === 'ruin') tiles[j].feature = null; }
     });
-    // Everyone needs a first step: two villages in sight that a plain road can reach
-    reveal(s, [spots[0]], 5);
-    const first = s.towns.filter((_, n) => n && roadTo(s, n)).length;
+    // Everyone needs a first step: a village a short walk away, and three that a plain road can reach
     s.seen = '1'.repeat(size * size);
-    const ever = s.towns.filter((_, n) => n && roadTo(s, n)).length;
+    const { cost } = walks(s, spots[0]);
+    const near = s.towns.filter((t, n) => n && Math.min(...around(size, t.at).map((j) => cost[j])) <= STEPS + 1).length;
+    const roads = s.towns.filter((_, n) => n && roadToTown(s, n)).length;
     s.seen = '0'.repeat(size * size);
-    if (first < 2 || ever < 3) continue;
-    reveal(s, [spots[0]], 5);
+    if (near < 1 || roads < 3) continue;
+    reveal(s, [spots[0]], 3);
     return s;
   }
 }

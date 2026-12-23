@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import type { Kind } from '../game/content';
-import { earns, type State } from '../game/rules';
+import { ends, earns, piece, type State } from '../game/rules';
 import { Kit, ball, box } from './kit';
 import { lookOf, model, type Model } from './models';
-import { SEA, Terrain, groundHeight } from './terrain';
+import { ROAD_TOP, SEA, Terrain, groundHeight, roadShape } from './terrain';
 
 const YAW = Math.PI / 4;
 const PITCH = THREE.MathUtils.degToRad(39);
@@ -38,8 +38,14 @@ interface Crowd {
   spin: THREE.InstancedMesh | null;
 }
 
+/** A scout on the map, and the tiles it still walks over on screen. */
+interface Walker { mesh: THREE.Mesh; at: number; path: number[]; t: number }
+
 interface Puff { p: THREE.Vector3; v: THREE.Vector3; age: number; life: number; size: number; color: THREE.Color }
 interface Car { from: number; to: number; t: number; color: THREE.Color }
+
+/** Seconds a scout takes for one tile. */
+const STRIDE = 0.22;
 
 /** Sun and sky through the game, from a clear morning to a golden evening. */
 const SKY = [
@@ -71,6 +77,10 @@ export class Stage {
   private cars: Car[] = [];
   private carMesh: THREE.InstancedMesh;
   private roads: number[][] = [];
+  private paved = new Set<number>();
+  private plan = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, opacity: 0.8, emissive: '#ffffff', emissiveIntensity: 0.28 }));
+  private planKey = '';
+  private walkers: Walker[] = [];
   private state: State | null = null;
   private time = 0;
   private last = 0;
@@ -106,7 +116,8 @@ export class Stage {
     const car = new Kit(0).add(box(0.1, 0.03, 0.05), '#ffffff', { at: [0, 0.01, 0] }).add(box(0.055, 0.025, 0.044), '#dfeaf2', { at: [-0.005, 0.04, 0] }).build().body;
     this.carMesh = new THREE.InstancedMesh(car, this.solid, 40);
     for (const m of [this.marks, this.smoke, this.carMesh]) { m.frustumCulled = false; m.count = 0; }
-    this.scene.add(this.sun, this.sun.target, this.fill, this.terrain.group, this.marks, this.smoke, this.carMesh);
+    this.scene.add(this.sun, this.sun.target, this.fill, this.terrain.group, this.marks, this.smoke, this.carMesh, this.plan);
+    this.plan.visible = false;
     this.light(0);
   }
 
@@ -266,6 +277,25 @@ export class Stage {
     return { x: ((p.x + 1) / 2) * this.width, y: ((1 - p.y) / 2) * this.height };
   }
 
+  /** Screen position of a tile corner. */
+  projectCorner(c: number, height = 0) {
+    const n = this.state!.size;
+    const p = new THREE.Vector3((c % (n + 1)) - n / 2, height, Math.floor(c / (n + 1)) - n / 2).project(this.camera);
+    return { x: ((p.x + 1) / 2) * this.width, y: ((1 - p.y) / 2) * this.height };
+  }
+
+  /** The nearest of these corners to a point on the screen, if one is close enough to mean it. */
+  pickCorner(x: number, y: number, from: Iterable<number>): number | null {
+    let best: number | null = null;
+    let least = Math.max(26, this.zoom * 0.5);
+    for (const c of from) {
+      const p = this.projectCorner(c);
+      const d = Math.hypot(p.x - x, p.y - y);
+      if (d < least) { least = d; best = c; }
+    }
+    return best;
+  }
+
   heightAt(i: number) {
     return this.blocks.get(i)?.model.height ?? (this.state?.tiles[i].ground === 'mountain' ? 0.7 : 0.25);
   }
@@ -286,6 +316,9 @@ export class Stage {
     this.puffs = [];
     this.cars = [];
     this.hideGhost();
+    this.planRoad([]);
+    for (const w of this.walkers) w.mesh.removeFromParent();
+    this.walkers = [];
     this.mark(new Map());
     const r = (s.size / 2) * 1.5;
     Object.assign(this.sun.shadow.camera, { left: -r, right: r, top: r, bottom: -r, near: 1, far: 60 });
@@ -339,7 +372,99 @@ export class Stage {
     this.crowdsDirty = true;
     this.terrain.sync(s, (i) => !this.blocks.has(i));
     this.findRoads(s);
+    s.scouts.forEach((u, n) => {
+      if (this.walkers[n]) return;
+      const mesh = new THREE.Mesh(model(`scout-${s.mayor}`).body, this.solid);
+      mesh.castShadow = true;
+      mesh.scale.setScalar(1.45);
+      this.scene.add(mesh);
+      this.walkers[n] = { mesh, at: u.at, path: [], t: 0 };
+      this.stand(this.walkers[n]);
+    });
     this.wake(1.4);
+  }
+
+  // --- Scouts and planned roads -------------------------------------------------------
+
+  /** Scouts stand at the front of their tile, so that no building hides them. */
+  private spot(i: number) {
+    const p = this.terrain.at(i);
+    const t = this.state!.tiles[i];
+    const off = t.ground === 'water' ? 0.1 : t.kind || t.feature || t.ground === 'mountain' ? 0.3 : 0.12;
+    return p.set(p.x + off, t.ground === 'water' ? SEA + 0.03 : t.kind ? 0.05 : 0, p.z + off);
+  }
+
+  private stand(w: Walker) {
+    const s = this.state!;
+    w.mesh.position.copy(this.spot(w.at));
+    w.mesh.geometry = model(`${s.tiles[w.at].ground === 'water' ? 'boat' : 'scout'}-${s.mayor}`).body;
+    this.renderer.shadowMap.needsUpdate = true;
+  }
+
+  /** Lets a scout walk over these tiles. The first one is where it stands. Returns how long that takes. */
+  walk(n: number, path: number[]) {
+    const w = this.walkers[n];
+    if (!w || path.length < 2) return 0;
+    if (this.calm.matches) { w.at = path.at(-1)!; this.stand(w); return 0; }
+    w.path.push(...path.slice(1));
+    this.wake(path.length * 0.3);
+    return w.path.length * STRIDE;
+  }
+
+  private stroll(dt: number) {
+    for (const w of this.walkers) {
+      if (!w.path.length) continue;
+      w.t += dt / STRIDE;
+      if (w.t >= 1) {
+        w.at = w.path.shift()!;
+        w.t = w.path.length ? w.t - 1 : 0;
+        this.stand(w);
+        if (!w.path.length) continue;
+      }
+      const a = this.spot(w.at);
+      const b = this.spot(w.path[0]);
+      w.mesh.position.lerpVectors(a, b, w.t);
+      w.mesh.position.y += Math.sin(w.t * Math.PI) * 0.14;
+      this.renderer.shadowMap.needsUpdate = true;
+      this.wake(0.2);
+    }
+  }
+
+  /** Screen position above a scout's head. */
+  scoutAt(n: number) {
+    const w = this.walkers[n];
+    if (!w) return null;
+    const p = w.mesh.position.clone();
+    p.y += 0.8;
+    p.project(this.camera);
+    return { x: ((p.x + 1) / 2) * this.width, y: ((1 - p.y) / 2) * this.height };
+  }
+
+  /** Shows where a road would go. */
+  planRoad(pieces: number[]) {
+    const key = pieces.join();
+    if (key === this.planKey) return;
+    this.planKey = key;
+    this.plan.visible = pieces.length > 0;
+    this.plan.geometry.dispose();
+    this.plan.geometry = pieces.length ? roadShape(this.state!, pieces) : new THREE.BufferGeometry();
+    this.wake(0.4);
+  }
+
+  /** Dust along a road that was just built. */
+  dust(pieces: number[]) {
+    if (this.calm.matches) return;
+    const { size } = this.state!;
+    for (const p of pieces) {
+      const [a, b] = ends(size, p);
+      for (const t of [0.1, 0.5, 0.9]) for (const side of [-1, 1]) {
+        const x = (a % (size + 1)) + ((b % (size + 1)) - (a % (size + 1))) * t - size / 2;
+        const z = Math.floor(a / (size + 1)) + (Math.floor(b / (size + 1)) - Math.floor(a / (size + 1))) * t - size / 2;
+        const v = p & 1 ? new THREE.Vector3(side * 0.8, 0.5, 0) : new THREE.Vector3(0, 0.5, side * 0.8);
+        this.puffs.push({ p: new THREE.Vector3(x, 0.08, z), v, age: 0, life: 0.5, size: 0.075, color: new THREE.Color('#efe3cf') });
+      }
+    }
+    this.wake(0.8);
   }
 
   private timers: { at: number; run: () => void }[] = [];
@@ -386,7 +511,7 @@ export class Stage {
   }
 
   setTime(turn: number, turns: number, instantly = false) {
-    this.dayGoal = (turn - 1) / (turns - 1);
+    this.dayGoal = Math.min(1, (turn - 1) / (turns - 1));
     if (instantly) this.light((this.day = this.dayGoal));
   }
 
@@ -427,7 +552,7 @@ export class Stage {
     this.wake(2);
   }
 
-  /** Streets run along the edges between built tiles. Nodes are tile corners. */
+  /** Cars use your roads, and the little streets between built tiles. Nodes are tile corners. */
   private findRoads(s: State) {
     const n = s.size;
     const w = n + 1;
@@ -442,6 +567,8 @@ export class Stage {
       if (x < n && built(x, y - 1) && built(x, y)) join(y * w + x, y * w + x + 1);
       if (y < n && built(x - 1, y) && built(x, y)) join(y * w + x, (y + 1) * w + x);
     }
+    this.paved = new Set(s.roads);
+    for (const p of s.roads) { const [a, b] = ends(n, p); if (!this.roads[a].includes(b)) join(a, b); }
     const used = this.roads.flatMap((r, i) => (r.length ? [i] : []));
     this.cars = this.cars.filter((c) => this.roads[c.from].includes(c.to));
     const want = Math.min(40, Math.floor(used.length / 2.2));
@@ -472,7 +599,7 @@ export class Stage {
       const [ax, ay, bx, by] = [c.from % w, Math.floor(c.from / w), c.to % w, Math.floor(c.to / w)];
       const dx = bx - ax;
       const dy = by - ay;
-      const p = new THREE.Vector3(ax + dx * c.t - s.size / 2 - dy * 0.034, 0.004, ay + dy * c.t - s.size / 2 + dx * 0.034);
+      const p = new THREE.Vector3(ax + dx * c.t - s.size / 2 - dy * 0.034, this.paved.has(piece(c.from, c.to)) ? ROAD_TOP : 0.004, ay + dy * c.t - s.size / 2 + dx * 0.034);
       q.setFromAxisAngle(up, Math.atan2(-dy, dx));
       this.carMesh.setMatrixAt(k, m.compose(p, q, one));
       this.carMesh.setColorAt(k, c.color);
@@ -503,6 +630,7 @@ export class Stage {
     }
     this.animate(dt);
     this.drive(dt);
+    this.stroll(dt);
     this.drawPuffs(dt);
     this.drawMarks();
     if (this.ghost) {
@@ -588,9 +716,9 @@ export class Stage {
       step(b);
       if (b.model.smoke && b.still && !this.calm.matches && (b.puff -= dt) < 0) {
         const [x, y, z] = b.model.smoke[Math.floor(Math.random() * b.model.smoke.length)];
-        const heavy = b.look === 'factory' || b.look === 'power' || b.look === 'foundry';
+        const heavy = b.look === 'factory';
         b.puff = heavy ? 0.7 : 1.6 + Math.random();
-        if ((heavy || b.at % 3 === 0) && this.puffs.length < 110) this.puffs.push({ p: b.home.clone().add(new THREE.Vector3(x, y, z)), v: new THREE.Vector3(0.05, 0.26, -0.05), age: 0, life: 1.9, size: heavy ? 0.08 : 0.045, color: new THREE.Color(b.look === 'power' ? '#ffffff' : '#e3e0de') });
+        if ((heavy || b.at % 3 === 0) && this.puffs.length < 110) this.puffs.push({ p: b.home.clone().add(new THREE.Vector3(x, y, z)), v: new THREE.Vector3(0.05, 0.26, -0.05), age: 0, life: 1.9, size: heavy ? 0.08 : 0.045, color: new THREE.Color('#e3e0de') });
       }
     }
     this.leaving.forEach(step);
@@ -679,7 +807,7 @@ export class Stage {
       glass.visible = !!m.windows;
       if (m.windows) glass.geometry = m.windows;
       const tall = Math.max(0.5, m.height);
-      const half = Math.max(0.62, (tall * Math.cos(PITCH) + 1.2 * Math.sin(PITCH)) / 2 + 0.03);
+      const half = look.startsWith('scout') ? 0.36 : Math.max(0.62, (tall * Math.cos(PITCH) + 1.2 * Math.sin(PITCH)) / 2 + 0.03);
       const middle = new THREE.Vector3(0, tall / 2 + SEA / 4, 0);
       cam.position.copy(VIEW).multiplyScalar(15).add(middle);
       cam.lookAt(middle);

@@ -1,7 +1,11 @@
 import type { Stage } from '../scene/stage';
 
-export interface Badge { at: number; height: number; coins?: number; hearts?: number; /** Show the hearts as an amount, not a change. */ total?: boolean; strong?: boolean }
-export interface Plate { at: number; height: number; name: string; color: string; on: string; you: boolean; /** Town level, for your own. */ level?: number; /** How full the bar to the next level is. */ share?: number; /** What a road here costs. */ price?: number; dear?: boolean }
+export interface Badge { at: number; height: number; coins?: number; hearts?: number; people?: number; /** Show the hearts as an amount, not a change. */ total?: boolean; strong?: boolean }
+export interface Plate { at: number; height: number; name: string; color: string; on: string; you: boolean; /** Town level, for your own. */ level?: number; /** How full the bar to the next level is. */ share?: number; /** Whether a road leads to the capital. */ linked?: boolean }
+/** A corner where a road could go. The end of the planned road shows its price. */
+export interface Dot { corner: number; price: number | null }
+/** A scout that can still walk. */
+export interface Pin { scout: number; steps: number; picked: boolean; color: string; on: string }
 interface Float { at: number; height: number; text: string; color: string; age: number; wait: number }
 
 const FONT = '"Overpass Variable", system-ui, sans-serif';
@@ -10,6 +14,8 @@ const FONT = '"Overpass Variable", system-ui, sans-serif';
 export class Overlay {
   badges: Badge[] = [];
   plates: Plate[] = [];
+  dots: Dot[] = [];
+  pins: Pin[] = [];
   private floats: Float[] = [];
   private g: CanvasRenderingContext2D;
   private scale = 1;
@@ -36,6 +42,8 @@ export class Overlay {
   clear() {
     this.badges = [];
     this.floats = [];
+    this.dots = [];
+    this.pins = [];
   }
 
   draw(dt: number) {
@@ -54,6 +62,14 @@ export class Overlay {
     if (stage.zoom > 26) for (const b of this.badges) {
       const at = stage.project(b.at, b.height);
       if (inside(at)) this.badge(b, at.x, at.y, b.strong ? size * 1.2 : size);
+    }
+    for (const d of this.dots) {
+      const at = stage.projectCorner(d.corner, 0.07);
+      if (inside(at)) this.dot(d, at.x, at.y);
+    }
+    for (const p of this.pins) {
+      const at = stage.scoutAt(p.scout);
+      if (at && inside(at)) this.pin(p, at.x, at.y);
     }
     this.floats = this.floats.filter((f) => {
       if (f.wait > 0) { f.wait -= dt; return true; }
@@ -90,10 +106,11 @@ export class Overlay {
   private badge(b: Badge, x: number, y: number, size: number) {
     const { g } = this;
     g.font = `800 ${size}px ${FONT}`;
-    const parts: { text: string; heart: boolean }[] = [];
+    const parts: { text: string; what: 'coin' | 'heart' | 'person' }[] = [];
     const show = (n: number) => (n > 0 ? `+${n}` : `${n}`).replace('-', '\u2212');
-    if (b.coins !== undefined) parts.push({ text: show(b.coins), heart: false });
-    if (b.hearts !== undefined) parts.push({ text: b.total ? String(b.hearts).replace('-', '\u2212') : show(b.hearts), heart: true });
+    if (b.coins !== undefined) parts.push({ text: show(b.coins), what: 'coin' });
+    if (b.hearts !== undefined) parts.push({ text: b.total ? String(b.hearts).replace('-', '\u2212') : show(b.hearts), what: 'heart' });
+    if (b.people !== undefined) parts.push({ text: show(b.people), what: 'person' });
     const mark = size * 0.86;
     const widths = parts.map((p) => mark + size * 0.22 + g.measureText(p.text).width);
     const width = widths.reduce((a, c) => a + c, 0) + size * 0.95 + (parts.length - 1) * size * 0.4;
@@ -104,8 +121,13 @@ export class Overlay {
     left += size * 0.45;
     parts.forEach((p, i) => {
       const cy = y;
-      if (p.heart) this.heart(left + mark / 2, cy, mark);
-      else {
+      if (p.what === 'heart') this.heart(left + mark / 2, cy, mark);
+      else if (p.what === 'person') {
+        this.disc(left + mark / 2, cy - mark * 0.24, mark * 0.25, '#9fe0ff');
+        g.beginPath();
+        g.arc(left + mark / 2, cy + mark * 0.48, mark * 0.44, Math.PI, 0);
+        g.fill();
+      } else {
         g.fillStyle = '#ffbf2b';
         g.beginPath();
         g.arc(left + mark / 2, cy, mark / 2, 0, 7);
@@ -131,36 +153,78 @@ export class Overlay {
     g.fill();
   }
 
+  private disc(x: number, y: number, r: number, color: string) {
+    this.g.fillStyle = color;
+    this.g.beginPath();
+    this.g.arc(x, y, r, 0, 7);
+    this.g.fill();
+  }
+
+  private dot(d: Dot, x: number, y: number) {
+    const { g } = this;
+    const r = d.price === null ? 7.5 : 15;
+    this.disc(x, y + 1.5, r + 1, 'rgba(15,25,34,.5)');
+    this.disc(x, y, r, d.price === null ? '#fff' : '#ffbf2b');
+    if (d.price === null) return;
+    g.font = `800 15px ${FONT}`;
+    g.textAlign = 'center';
+    g.fillStyle = '#0f1922';
+    g.fillText(String(d.price), x, y + 5.3);
+    g.textAlign = 'left';
+  }
+
+  /** How many steps a scout has left, in a drop that points at it. */
+  private pin(p: Pin, x: number, y: number) {
+    const { g } = this;
+    const r = p.picked ? 13 : 10.5;
+    const color = p.picked ? '#ffbf2b' : p.color;
+    g.fillStyle = '#fff';
+    g.beginPath();
+    g.moveTo(x - 8, y - 6);
+    g.lineTo(x, y + 4);
+    g.lineTo(x + 8, y - 6);
+    g.fill();
+    this.disc(x, y - r - 2, r + 2, '#fff');
+    this.disc(x, y - r - 2, r, color);
+    g.font = `850 ${p.picked ? 15 : 13}px ${FONT}`;
+    g.textAlign = 'center';
+    g.fillStyle = p.picked ? '#0f1922' : p.on;
+    g.fillText(String(Math.ceil(p.steps)), x, y - r + 2.8);
+    g.textAlign = 'left';
+  }
+
   private plate(p: Plate, x: number, y: number) {
     const { g } = this;
     g.font = `750 13px ${FONT}`;
-    const text = g.measureText(p.name).width;
     const front = p.level ? 19 : 0;
-    const back = p.price ? 19 + g.measureText(String(p.price)).width : 0;
-    const width = text + 20 + front + back;
+    const back = p.linked === false ? 18 : 0;
+    const width = g.measureText(p.name).width + 20 + front + back;
     const left = x - width / 2;
     if (p.you) this.pill(left - 2, y - 13, width + 4, 26, '#fff');
     this.pill(left, y - 11, width, 22, p.color);
     if (p.level) {
-      g.fillStyle = '#fff';
-      g.beginPath();
-      g.arc(left + 11, y, 8.5, 0, 7);
-      g.fill();
+      this.disc(left + 11, y, 8.5, '#fff');
       g.fillStyle = '#0f1922';
       g.textAlign = 'center';
-      g.fillText(String(p.level), left + 11, y + 4.7);
+      if (p.level > 9) g.font = `800 11px ${FONT}`;
+      g.fillText(String(p.level), left + 11, y + 4.4);
+      g.font = `750 13px ${FONT}`;
       g.textAlign = 'left';
     }
     g.fillStyle = p.on;
     g.fillText(p.name, left + 10 + front, y + 4.7);
-    if (p.price) {
-      const at = left + 10 + front + text + 11;
-      g.fillStyle = '#ffbf2b';
+    if (p.linked === false) {
+      // A little road that breaks off
+      const at = left + width - 21;
+      g.lineWidth = 3;
+      g.lineCap = 'round';
+      g.strokeStyle = '#ffbf2b';
       g.beginPath();
-      g.arc(at, y, 5.5, 0, 7);
-      g.fill();
-      g.fillStyle = p.dear ? '#ff9d96' : p.on;
-      g.fillText(String(p.price), at + 8, y + 4.7);
+      g.moveTo(at, y + 4);
+      g.lineTo(at + 4, y + 0.8);
+      g.moveTo(at + 9, y - 2.8);
+      g.lineTo(at + 13, y - 5.5);
+      g.stroke();
     }
     if (p.share !== undefined) {
       this.pill(left + 8, y + 15, width - 16, 6, 'rgba(15,25,34,.75)');

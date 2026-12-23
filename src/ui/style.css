@@ -79,21 +79,28 @@ button:focus-visible { outline: 3px solid var(--mine); outline-offset: 2px; }
 .stat .icon { margin-top: -4px; }
 .stat .count { font-weight: 800; }
 .stat .plus { font-size: 15px; font-weight: 700; color: #ffd977; }
-.turn { margin-left: auto; display: flex; align-items: baseline; gap: 5px; font-size: 15px; font-weight: 650; white-space: nowrap; color: #c8d3dc; padding-top: 3px; }
-.turn small { font-size: 15px; }
-.turn b { font-size: 21px; font-weight: 850; color: #fff; }
+.aim { position: relative; height: 38px; margin-left: auto; padding: 5px 11px 3px; border-radius: 11px; background: linear-gradient(90deg, color-mix(in srgb, var(--mine) 78%, var(--ink)) var(--share), var(--wash) 0); transition: transform .1s; }
+.aim::after { content: ''; position: absolute; inset: -5px; }
+.aim:active { transform: scale(.96); }
+.aim.off { visibility: hidden; }
+.aim[aria-expanded='true'] { box-shadow: 0 0 0 2px #fff; }
+.aim .icon { font-size: 18px; }
+.aim .count { font-size: 18px; }
+.aim span { font-size: 15px; font-weight: 700; color: #dfe8ef; margin-left: -4px; }
+.clock { gap: 5px; }
+.clock .icon { font-size: 19px; }
+.clock span { font-size: 15px; font-weight: 650; color: #c8d3dc; }
+.clock.late, .clock.late span { color: #ffb45e; }
 .under { position: relative; padding: 8px 12px 0; display: grid; gap: 8px; }
-.goal { background: var(--paper); border-radius: 13px; padding: 8px 12px 9px; display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 3px 12px; box-shadow: 0 3px 12px rgba(5, 11, 17, 0.4); }
-.goal b { display: block; font-size: 17px; font-weight: 800; line-height: 1.2; }
-.goal small { display: block; font-size: 13.5px; line-height: 1.25; color: var(--soft); }
-.goal .count { font-size: 19px; font-weight: 850; padding-top: 3px; }
-.goal .state { width: 26px; height: 26px; min-height: 0; border-radius: 50%; background: var(--good); color: var(--ink); display: grid; place-items: center; font-size: 17px; }
-.goal.late .count { color: #ffb45e; }
+.goal:empty { display: none; }
+.goal { background: var(--paper); border-radius: 14px; padding: 11px 14px 10px; display: grid; grid-template-columns: 1fr auto; gap: 5px 12px; box-shadow: 0 4px 16px rgba(5, 11, 17, 0.4); pointer-events: auto; }
+.goal b { display: block; font-size: 18px; font-weight: 800; line-height: 1.2; }
+.goal small { display: block; font-size: 14px; line-height: 1.3; color: var(--soft); }
+.goal p { grid-column: 1 / -1; font-size: 15px; line-height: 1.35; color: var(--body); }
+.goal .sum { font-size: 14px; color: var(--soft); }
+.stars { display: inline-flex; gap: 1px; color: #ffc23d; font-size: 17px; }
 .bar { display: block; height: 6px; border-radius: 3px; background: var(--wash); overflow: hidden; }
 .bar i { display: block; height: 100%; border-radius: 3px; background: #7fe3ff; transition: width .5s cubic-bezier(.2, .8, .3, 1); }
-.goal .bar { grid-column: 1 / -1; margin-top: 2px; }
-.goal.met .bar i { background: var(--good); }
-.goal.late:not(.met) .bar i { background: #ffb45e; }
 .fill { display: grid; gap: 5px; font-size: 14px; color: var(--soft); font-weight: 650; }
 
 .tip:empty { display: none; }
@@ -287,10 +294,19 @@ legend { font-size: 14px; font-weight: 750; padding: 0 0 4px; }
 .option b { display: block; font-size: 19px; font-weight: 800; line-height: 1.2; }
 .option span span { display: block; font-size: 15px; line-height: 1.3; color: var(--body); }
 .option em { display: block; font-style: normal; font-size: 15px; font-weight: 700; color: #ffd257; margin-top: 3px; }
+.option .risk { display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 750; line-height: 1; color: var(--soft); margin-bottom: 4px; }
+.option .risk .stars { display: inline-flex; font-size: 14px; margin-top: -3px; color: #ffc23d; }
+@media (max-width: 390px) { .clock.tight span { display: none; } }
+.clock.full span { display: none; }
+.risk0 > .icon { background: #2c9e63; color: #fff; }
+.risk1 > .icon { background: #d9891c; color: #fff; }
+.risk2 > .icon { background: #cf4238; color: #fff; }
+.choice .option { padding-block: 11px 9px; min-height: 0; }
 .option:active { background: var(--line); }
 .help { display: grid; grid-template-columns: 72px 1fr; gap: 12px; align-items: start; }
 
 .help > :only-child { grid-column: 1 / -1; }
+.help .stand { width: 72px; text-align: center; font-size: 42px; line-height: 1; color: #ffc23d; }
 .help > .diagram { width: 72px; align-self: start; margin-top: 6px; }
 .help p { font-size: 15.5px; color: var(--body); margin-top: 3px; }
 .points { list-style: none; padding: 0; display: grid; gap: 7px; margin-top: 8px; font-size: 15.5px; }

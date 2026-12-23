@@ -1,7 +1,7 @@
 /** The full-screen panels: new game, ideas, results and help. */
-import { HAPPY, HOMES, IDEA, IDEAS, INFO, LEVELS, MAP, MAPS, MAYOR, MAYORS, STAGE, TOWNS, TURNS, WIDE, type Goal, type Idea, type Kind, type Level, type MapType, type Mayor, type Perk } from '../game/content';
-import { goalHint, goalText, perkText, rewardText } from '../game/explain';
-import { CAPITAL_COINS, POINTS, ROAD_COST, ROAD_RISE, canLearn, city, ideaCost, progress, score, type State } from '../game/rules';
+import { HAPPY, HOMES, IDEA, IDEAS, INFO, LEVELS, MAP, MAPS, MAYOR, MAYORS, WIDE, WIN, perksFor, type Goal, type Idea, type Level, type MapType, type Mayor, type Perk, type Tool } from '../game/content';
+import { goalHint, goalText, now, perkText, rewardText } from '../game/explain';
+import { CAPITAL_COINS, ROAD_COST, STEPS, canLearn, city, ideaCost, starsOf, type State } from '../game/rules';
 import type { Choices, Save } from '../game/save';
 import { blueprint } from './blueprint';
 import { el, icon, plural, replay, rich, type Icon } from './dom';
@@ -9,8 +9,8 @@ import { diagram, reaches } from './reach';
 
 export type Pictures = (look: string) => HTMLCanvasElement;
 const LEVEL: Record<Level, [string, string]> = {
-  easy: ['Easy', 'Gentle targets. Good for a first game.'],
-  normal: ['Normal', 'Targets that need a plan.'],
+  easy: ['Easy', 'Gentle goals. Good for a first game.'],
+  normal: ['Normal', 'Goals that need a plan.'],
   hard: ['Hard', 'Every turn counts.'],
 };
 
@@ -22,7 +22,7 @@ export function dress(node: HTMLElement, mayor: Mayor) {
   node.style.setProperty('--on-mine', on);
 }
 
-export const lookFor = (kind: Kind) => (kind === 'home' ? 'home1-0' : kind === 'shop' ? 'shop-1' : kind);
+export const lookFor = (kind: Tool) => (kind === 'home' ? 'home1-0' : kind === 'shop' ? 'shop-1' : kind);
 
 export function sheet(title: string, close: (() => void) | null, ...body: (Node | string | null)[]) {
   return el('section.sheet', { role: 'dialog', 'aria-label': title },
@@ -48,9 +48,9 @@ export function startPanel(save: Save, picture: Pictures, on: { start: (c: Choic
     const m = MAYOR[c.mayor];
     const game = save.game && !save.game.done ? save.game : null;
     node.replaceChildren(
-      el('div.title', {}, el('h1', {}, 'Cornerstone'), el('p', {}, `Connect villages and grow them in ${TURNS} turns.`)),
+      el('div.title', {}, el('h1', {}, 'Cornerstone'), el('p', {}, 'Open villages and beat the clock.')),
       el('div.setup', {},
-        game && el('button.wide.resume', { onclick: on.resume }, 'Continue', el('small', {}, `${MAYOR[game.mayor].city}, turn ${game.turn} of ${TURNS}`)),
+        game && el('button.wide.resume', { onclick: on.resume }, 'Continue', el('small', {}, `${MAYOR[game.mayor].city}, ${plural(starsOf(game), 'star')}`)),
         choose('Mayor', MAYORS, () => c.mayor, (v) => (c.mayor = v), (v) => {
           const tile = el('span.face', { style: `--face:${MAYOR[v].color}` }, picture(`hall-${v}`));
           return [tile, MAYOR[v].name];
@@ -59,7 +59,7 @@ export function startPanel(save: Save, picture: Pictures, on: { start: (c: Choic
         choose('Map', MAPS, () => c.map, (v: MapType) => (c.map = v), (v) => [MAP[v].name], '.maps'),
         el('p.note', {}, MAP[c.map].about),
         choose('Difficulty', LEVELS, () => c.level, (v: Level) => (c.level = v), (v) => [LEVEL[v][0]]),
-        el('p.note', {}, LEVEL[c.level][1], save.best[c.level] ? ` Your best score: ${save.best[c.level]}.` : '')),
+        el('p.note', {}, LEVEL[c.level][1], save.best[c.level] ? ` Your best: ${plural(save.best[c.level]!, 'star')}.` : '')),
       el('button.wide.primary', { onclick: () => on.start({ ...c }) }, game ? 'Start a new game' : 'Start building'),
     );
     const next = node.querySelector('.setup');
@@ -97,7 +97,7 @@ export function ideasPanel(s: State, picture: Pictures, learn: (i: Idea) => bool
   };
   const show = (idea: Idea) => {
     for (const [i, n] of nodes) n.classList.toggle('picked', i === idea);
-    const { name, kind, needs, rule, tier } = IDEA[idea];
+    const { name, kind, needs, rule } = IDEA[idea];
     const known = s.ideas.includes(idea);
     const price = ideaCost(s, idea);
     const ready = canLearn(s, idea);
@@ -105,7 +105,7 @@ export function ideasPanel(s: State, picture: Pictures, learn: (i: Idea) => bool
     about.className = `idea-about${known ? ' known' : ''}`;
     about.replaceChildren(
       el('div.what', {}, both(idea), el('div', {}, el('h3', {}, name), el('p', {}, ...rich(kind ? `${rule} ${INFO[kind].rule}` : rule)), kind ? reaches(kind) : null)),
-      known ? el('span.state', {}, icon('check'), `Learned, worth ${POINTS.idea[tier]} points`)
+      known ? el('span.state', {}, icon('check'), 'Learned')
         : !ready ? el('span.state', {}, icon('lock'), `Learn ${IDEA[needs!].name} first`)
           : el('button.wide.primary', { disabled: short > 0, onclick: () => take(idea) }, short > 0 ? `You need ${plural(short, 'more coin', 'more coins')}` : 'Learn', price ? el('span.price', {}, icon('coin'), String(price)) : ' for free'),
     );
@@ -133,48 +133,49 @@ export function ideasPanel(s: State, picture: Pictures, learn: (i: Idea) => bool
   return panel;
 }
 
-// --- Choices: a town's reward, or the next target -------------------------------------------
+// --- Choices: a town's reward, or the next goal -------------------------------------------
 
-const GOAL_ICON: Record<Goal, Icon> = { residents: 'people', towns: 'road', level: 'town', income: 'coin', happy: 'heart' };
+export const GOAL_ICON: Record<Goal, Icon> = { residents: 'people', linked: 'road', level: 'town', income: 'coin', happy: 'heart' };
+const RISK = ['Safe', 'Bold', 'Daring'];
 
-function choice(title: string, text: string, options: { icon: Icon; name: string; about: string; extra?: string; run: () => void }[]) {
-  const panel = el('section.sheet.end.choice', { role: 'dialog', 'aria-label': title },
-    el('div.scroll', {}, el('h2.big', {}, title), el('p', {}, text),
-      ...options.map((o) => el('button.option', { onclick: o.run }, icon(o.icon), el('span', {}, el('b', {}, o.name), el('span', {}, o.about), o.extra ? el('em', {}, o.extra) : null)))));
-  return panel;
-}
+export const stars = (n: number) => el('span.stars', { role: 'img', 'aria-label': plural(n, 'star') }, ...Array.from({ length: n }, () => icon('star')));
+
+const choice = (title: string, text: string, ...options: HTMLElement[]) =>
+  el('section.sheet.end.choice', { role: 'dialog', 'aria-label': title }, el('div.scroll', {}, el('h2.big', {}, title), el('p', {}, text), ...options));
 
 export function perkPanel(s: State, pick: (which: 0 | 1) => void) {
   const { town, level } = s.picks[0];
-  const show = (p: Perk, which: 0 | 1) => ({ icon: (p.joy ? 'heart' : 'coin') as Icon, name: perkText(p)[0], about: perkText(p)[1], run: () => pick(which) });
-  const [a, b] = TOWNS[level - 1].perks!;
-  return choice(`${s.towns[town].name} is now level ${level}`, `${level === WIDE ? 'Its land grew from 8 to 20 tiles. ' : ''}Pick a reward.`, [show(a, 0), show(b, 1)]);
+  const show = (p: Perk, which: 0 | 1) => el('button.option', { onclick: () => pick(which) }, icon(p.joy ? 'heart' : 'coin'), el('span', {}, el('b', {}, perkText(p)[0]), el('span', {}, perkText(p)[1])));
+  const [a, b] = perksFor(level);
+  return choice(`${s.towns[town].name} is now level ${level}`, `${level === WIDE ? 'Its land grew from 8 to 20 tiles. ' : ''}Pick a reward.`, show(a, 0), show(b, 1));
 }
 
-export function targetPanel(s: State, pick: (which: 0 | 1) => void) {
-  const c = city(s);
-  const by = s.turn - 1 + STAGE;
-  return choice('Target met!', `You got ${rewardText(s.met.at(-1)!)}. What will you aim for by the end of turn ${by}?`, s.offer!.map((t, n) => ({
-    icon: GOAL_ICON[t.goal], name: goalText(t.goal, t.amount), about: `${goalHint[t.goal]} You have ${t.goal === 'level' ? `level ${c.level}` : progress(t.goal, c)} now.`,
-    extra: by >= TURNS ? `Worth ${POINTS.target} points` : `Reward: ${rewardText(t)}`, run: () => pick(n as 0 | 1),
-  })));
+export function targetPanel(s: State, pick: (which: number) => void) {
+  const all = starsOf(s);
+  const last = s.met.at(-1)!;
+  const won = all >= WIN && all - last.stars < WIN;
+  return choice(won ? 'You win!' : 'Goal met!', won ? `You have ${all} stars. Keep going and see how many more you can get.` : `${plural(all, 'star')} so far${all < WIN ? `, ${WIN} to win` : ''}. You have ${plural(s.clock, 'turn')} left. What is next?`,
+    ...s.offer!.map((t, n) => el(`button.option.risk${n}`, { onclick: () => pick(n) }, icon(GOAL_ICON[t.goal]),
+      el('span', {}, el('span.risk', {}, RISK[t.stars - 1], stars(t.stars)), el('b', {}, goalText(t.goal, t.amount)),
+        el('span', {}, `${t.goal === 'happy' ? `${goalHint.happy} ` : ''}You have ${t.goal === 'level' ? `level ${now(s, t.goal)}` : now(s, t.goal)} now.`), el('em', {}, rewardText(t).replace(/^./, (x) => x.toUpperCase()))))));
 }
 
 // --- Results ------------------------------------------------------------------------------
 
 export function resultsPanel(s: State, record: boolean, on: { again: () => void; look: () => void }) {
-  const p = score(s);
   const c = city(s);
+  const all = starsOf(s);
+  const won = all >= WIN;
+  const best = Math.max(...s.towns.map((t) => (t.joined ? t.level : 0)));
   const rows: [Icon, string, number][] = [
-    ['people', `${c.residents} residents`, p.residents], ['heart', 'Happiness of your homes', p.happiness], ['town', `${c.towns} ${c.towns === 1 ? 'town' : 'towns'}, ${c.levels} levels in all`, p.towns],
-    ['coin', `${c.income} coins a turn`, p.income], ['idea', `${s.ideas.length} ideas`, p.ideas], ['check', `${s.met.length} of ${TURNS / STAGE} targets met`, p.targets],
+    ['check', 'Goals met', s.met.length], ['clock', 'Turns played', s.turn], ['people', 'Residents', c.residents], ['town', `Towns, the biggest at level ${best}`, c.towns], ['coin', 'Coins a turn', c.income],
   ];
   const panel = el('section.sheet.end', { role: 'dialog', 'aria-label': 'Results' },
     el('div.scroll', {},
       el('p.kicker', {}, `${MAP[s.map].name}, ${LEVEL[s.level][0]}`),
-      el('h2.big', {}, s.lost ? 'Target missed' : 'You did it!'),
-      el('p', {}, s.lost ? `You needed ${goalText(s.target.goal, s.target.amount).replace(/^A /, 'a ')} by the end of turn ${s.turn}, and had ${s.target.goal === 'level' ? `level ${c.level}` : progress(s.target.goal, c)}.` : `You met every target. ${MAYOR[s.mayor].city} is thriving.`, record ? ' This is your best score yet.' : ''),
-      el('div.tally', {}, ...rows.flatMap(([i, name, n]) => [icon(i), el('span', {}, name), el('b', {}, String(n))]), el('span'), el('strong', {}, 'Score'), el('strong', {}, String(p.total)))),
+      el('h2.big', {}, `${plural(all, 'star')}${won ? ', you win!' : ''}`),
+      el('p', {}, `Time ran out with ${now(s, s.target.goal)} of ${goalText(s.target.goal, s.target.amount).replace(/^A level (\d+) town/, 'level $1')}.${won ? '' : ` You need ${WIN} stars to win.`}${record ? ' This is your best yet.' : ''}`),
+      el('div.tally', {}, ...rows.flatMap(([i, name, n]) => [icon(i), el('span', {}, name), el('b', {}, String(n))]))),
     el('div.actions', {}, el('button.wide', { onclick: on.look }, 'Look around'), el('button.wide.primary', { onclick: on.again }, 'New game')));
   dress(panel, s.mayor);
   return panel;
@@ -184,17 +185,15 @@ export function resultsPanel(s: State, record: boolean, on: { again: () => void;
 
 export function helpPanel(picture: Pictures, close: () => void) {
   const item = (look: string, title: string, text: string) => el('div.help', {}, picture(look), el('div', {}, el('h3', {}, title), el('p', {}, ...rich(text))));
-  const point = (i: Icon, text: string) => el('li', {}, icon(i), el('span', {}, text));
   return sheet('How to play', close,
-    item('hall-marlow', 'The goal', `The region gives you a target every ${STAGE} turns. Meet it by the deadline and you choose the next one. Miss it and the game ends. Meet all ${TURNS / STAGE} to win.`),
-    item('chapel-free', 'Connecting villages', `Tap a village to see what a road to it costs. Once it is connected, the village and its land are yours. The first road costs ${ROAD_COST} coins a tile, and every town you connect adds ${ROAD_RISE}. Bridges cost double and need Engineering.`),
-    item('home2-0', 'Growing towns', `A town goes up a level when enough residents live in it, up to level ${TOWNS.length}. Each level pays 1 more coin a turn and lets you pick a reward. At level ${WIDE} its land grows from 8 to 20 tiles.`),
-    item('home3-0', 'Growing homes', `When you end your turn, each happy home grows one step. A ${HOMES[1].name.toLowerCase()} needs ${HOMES[1].needs} happiness, an ${HOMES[2].name.toLowerCase()} ${HOMES[2].needs} and a ${HOMES[3].name.toLowerCase()} ${HOMES[3].needs}. The last two also need an idea.`),
+    item('hall-marlow', 'The goal', `The clock shows how many turns you have left. Each goal you meet adds turns and earns stars. ${WIN} stars win the game, and you can keep going for a record. The game ends when the clock runs out.`),
+    el('div.help', {}, el('span.stand', {}, icon('star')), el('div', {}, el('h3', {}, 'Choosing goals'), el('p', {}, 'After each goal you pick the next from three. Daring goals ask for more, but earn more stars and better rewards. Goals get harder as you go. Turns you have left carry over.'))),
+    item('scout-marlow', 'Scouts', `Tap your scout, then a tile to send it there, even into the clouds. It walks ${STEPS} tiles a turn, twice as fast along roads and slower over water and mountains. A village becomes yours when a scout walks onto its land.`),
+    item('road', 'Roads', `Roads run between tiles and cost ${ROAD_COST} coins a piece. A town with a road to your capital pays coins equal to its level every turn. Crossing open water or mountains needs Engineering and costs double.`),
+    item('home2-0', 'Growing towns', `A town goes up a level as soon as enough residents live in it, and there is no highest level. Each level pays 1 more coin a turn and lets you pick a reward. At level ${WIDE} its land grows from 8 to 20 tiles.`),
+    item('home3-0', 'Growing homes', `Homes grow or shrink right away when their happiness changes. A ${HOMES[1].name.toLowerCase()} needs ${HOMES[1].needs} happiness, an ${HOMES[2].name.toLowerCase()} ${HOMES[2].needs} and a ${HOMES[3].name.toLowerCase()} ${HOMES[3].needs}. The last two also need an idea.`),
     el('div.help', {}, diagram(), el('div', {}, el('h3', {}, 'What affects what'), el('p', {}, 'Buildings affect the 8 tiles around them, corners included, even in another of your towns. Schools and Theaters affect every home in their own town instead.'))),
-    item('market', 'Earning coins', `You collect coins each time you end your turn. Every town pays its level, and your capital pays ${CAPITAL_COINS} more. The best earners work together: Farms and Harbors feed Markets, and Mines and Lumber Camps feed Factories. Each time you build something, the next one of the same kind costs more.`),
-    el('div.help', {}, el('div', {}, el('h3', {}, 'Score'), el('ul.points', {},
-      point('people', `${POINTS.resident} for each resident`), point('heart', `${POINTS.joy} for each happiness your homes have, up to 10 a home`), point('town', `${POINTS.level} for each town level`),
-      point('coin', `${POINTS.income} for each coin you earn a turn`), point('idea', `${POINTS.idea[1]}, ${POINTS.idea[2]} or ${POINTS.idea[3]} for each idea, more for the higher rows`), point('check', `${POINTS.target} for each target you meet`)))),
+    item('market', 'Earning coins', `You collect coins each time you end your turn. Your capital pays its level plus ${CAPITAL_COINS}. The best earners work together: Farms and Harbors feed Markets, and Mines and Lumber Camps feed Factories. Each time you build something, the next one of the same kind costs more.`),
     el('p.note', {}, `A happy home is one with ${HAPPY} happiness or more.`),
   );
 }

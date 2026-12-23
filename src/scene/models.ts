@@ -435,7 +435,38 @@ function bridge(): Model {
   return { ...k.build(), height: 0.6 };
 }
 
-const makers: Partial<Record<string, () => Model>> = { park, farm, market, lumber, mine, factory, harbor, school, theater, bridge };
+/** A small figure with a hat, a pack and a flag. Afloat, it sits in a boat. */
+function scout(color: string, dark: string, afloat: boolean): Model {
+  const k = new Kit(0);
+  const y = afloat ? 0.02 : 0;
+  if (afloat) {
+    k.add(box(0.2, 0.08, 0.36, 0.03), '#b0713d', { at: [0, -0.06, 0] });
+    k.add(box(0.15, 0.02, 0.3), '#7d4d28', { at: [0, 0.015, 0] });
+  } else for (const x of [-0.035, 0.035]) k.add(cyl(0.024, 0.026, 0.1, 7), '#37414d', { at: [x, 0, 0] });
+  k.add(cyl(0.052, 0.078, 0.16, 10), color, { at: [0, y + 0.09, 0] });
+  k.add(box(0.1, 0.11, 0.06, 0.015), '#8a5c34', { at: [0, y + 0.115, -0.075] });
+  k.add(ball(0.066, 2), '#f0c39a', { at: [0, y + 0.305, 0] });
+  k.add(cyl(0.115, 0.115, 0.014, 14), '#f3e3b8', { at: [0, y + 0.335, 0] });
+  k.add(cyl(0.055, 0.066, 0.055, 12), '#f3e3b8', { at: [0, y + 0.345, 0] });
+  k.add(cyl(0.067, 0.068, 0.016, 12), dark, { at: [0, y + 0.349, 0] });
+  k.add(cyl(0.008, 0.008, 0.52, 6), '#7d5a3a', { at: [0.11, y, 0.03] });
+  k.add(box(0.16, 0.1, 0.012), color, { at: [0.195, y + 0.41, 0.03] });
+  return { ...k.build(), height: 0.55 };
+}
+
+/** Only for the build bar. */
+function roadPiece(): Model {
+  const k = new Kit();
+  k.add(slab(0.92, 0.1, 0.1, 0.012), '#86cf62', { at: [0, -0.04, 0] });
+  k.add(box(0.94, 0.05, 0.36), '#e9e2d2', { at: [0, 0.05, 0] });
+  k.add(box(0.94, 0.012, 0.29), '#4a5361', { at: [0, 0.095, 0] });
+  for (const x of [-0.3, 0, 0.3]) k.add(box(0.17, 0.006, 0.035), '#ffe08a', { at: [x, 0.107, 0] });
+  tree(k, -0.26, -0.32, 1.1);
+  tree(k, 0.28, 0.32, 0.9);
+  return { ...k.build(), height: 0.5 };
+}
+
+const makers: Partial<Record<string, () => Model>> = { road: roadPiece, park, farm, market, lumber, mine, factory, harbor, school, theater, bridge };
 const HOMES = [cottage, townhouse, apartments, tower];
 const cache = new Map<string, Model>();
 
@@ -454,6 +485,7 @@ export function model(look: string): Model {
   if (name.startsWith('home')) m = HOMES[Number(name[4]) - 1](Number(arg));
   else if (name === 'shop') m = shop(Number(arg));
   else if (name === 'hall') m = hall(arg as Mayor);
+  else if (name === 'scout' || name === 'boat') m = scout(MAYOR[arg as Mayor].color, MAYOR[arg as Mayor].dark, name === 'boat');
   else if (name === 'chapel') m = arg === 'free' ? chapel('#a58f7a', '#6f5f50') : chapel(MAYOR[arg as Mayor].color, MAYOR[arg as Mayor].dark);
   else m = makers[name]!();
   cache.set(look, m);

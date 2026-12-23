@@ -1,10 +1,10 @@
 import './ui/style.css';
-import { HOMES, IDEAS, INFO, MAYOR, MAYORS, STAGE, TOWNS, TURNS, type Idea, type Kind } from './game/content';
-import { describe, explainPlace } from './game/explain';
+import { INFO, MAYOR, MAYORS, TOOL, WIN, isTool, needFor, type Idea, type Kind, type Tool } from './game/content';
+import { describe, explainPlace, explainRoad } from './game/explain';
 import { newGame } from './game/mapgen';
 import {
-  CLEAR_COST, FILL_COST, RUIN_COINS, act, canClear, canFill, canPlace, city, costOf, earns, endTurn as settle, mine, pickPerk, pickTarget, preview, residentsAt, residentsOf, roadTo, score,
-  type State,
+  CLEAR_COST, FILL_COST, RUIN_COINS, act, canClear, canFill, canPlace, city, costOf, earns, endTurn as finishTurn, mine, pickPerk, pickTarget, preview, residentsOf, linkedCorners, nextPieces, roadPrice, scoutCost, starsOf, walks,
+  type Outcome, type State,
 } from './game/rules';
 import { load, store, type Choices } from './game/save';
 import { lookOf } from './scene/models';
@@ -28,7 +28,7 @@ const stage = new Stage(mapCanvas);
 const overlay = new Overlay(labelCanvas, stage);
 
 // --- Pictures for the menus -------------------------------------------------------------
-const looks = [...(Object.keys(INFO) as Kind[]).filter((k) => k !== 'hall').map(lookFor), 'home2-0', 'home3-0', 'home4-0', 'bridge', 'chapel-free', ...MAYORS.map((m) => lookOf('hall', { mayor: m, town: 'capital' }))];
+const looks = [...(Object.keys(INFO) as Kind[]).filter((k) => k !== 'hall').map(lookFor), 'home2-0', 'home3-0', 'home4-0', 'bridge', 'chapel-free', 'road', ...MAYORS.map((m) => `scout-${m}`), ...MAYORS.map((m) => lookOf('hall', { mayor: m, town: 'capital' }))];
 const pictures = stage.portraits(looks);
 const picture = (look: string) => {
   const from = pictures.get(look)!;
@@ -42,13 +42,19 @@ const picture = (look: string) => {
 // --- What is going on ---------------------------------------------------------------------
 let game: State = demo as unknown as State;
 let playing = false;
-let kind: Kind | null = null;
+/** What is in hand from the build bar, and the tile picked for it. */
+let kind: Tool | null = null;
 let at: number | null = null;
+/** The scout that is picked. */
+let scout: number | null = null;
+/** The road being laid out, corner by corner, and where it could go next. */
+let plan: { corner: number; piece: number }[] = [];
+let nexts = new Map<number, number>();
 let busy = false;
 let panel: HTMLElement | null = null;
 
 const hud = new Hud(root, picture, {
-  pick: (k) => pickKind(k), build: () => build(), ideas: () => openIdeas(), end: () => void endTurn(), menu: () => openMenu(), dismiss: () => drop(),
+  pick: (k) => pickKind(k), build: () => build(), goal: () => refresh(), ideas: () => openIdeas(), end: () => void endTurn(), menu: () => openMenu(), dismiss: () => drop(),
 }, () => layout());
 
 function layout() {
@@ -81,32 +87,47 @@ function plates() {
   const m = MAYOR[game.mayor];
   overlay.plates = game.towns.flatMap((t, n): Plate[] => {
     if (!seen(t.at)) return [];
-    const big = !n || t.level >= 3;
-    if (t.joined) {
-      const next = TOWNS[t.level];
-      return [{ at: t.at, height: big ? 1.72 : 1.25, name: t.name, color: m.color, on: m.on, you: !n, level: t.level, share: next ? residentsOf(game, n) / next.residents : undefined }];
-    }
-    const price = playing ? roadTo(game, n)?.price : undefined;
-    return [{ at: t.at, height: 1.25, name: t.name, color: '#22313f', on: '#ffffff', you: false, price, dear: (price ?? 0) > game.coins }];
+    if (!t.joined) return [{ at: t.at, height: 1.25, name: t.name, color: '#22313f', on: '#ffffff', you: false }];
+    const base = needFor(t.level);
+    return [{ at: t.at, height: !n || t.level >= 3 ? 1.72 : 1.25, name: t.name, color: m.color, on: m.on, you: !n, level: t.level, linked: t.linked, share: Math.max(0, residentsOf(game, n) - base) / (needFor(t.level + 1) - base) }];
   });
+  overlay.pins = playing && !busy && !kind ? game.scouts.flatMap((u, n) => (scout === n || (u.steps > 0 && u.to === null) ? [{ scout: n, steps: u.steps, picked: scout === n, color: m.color, on: m.on }] : [])) : [];
 }
 
 function refresh(instantly = false) {
   const marks = new Map<number, Mark>();
   overlay.badges = [];
-  stage.hideGhost();
+  overlay.dots = [];
+  let ghost = false;
+  if (kind !== 'road') plan = [];
 
-  if (kind && !busy) {
+  if (busy) hud.clear();
+  else if (kind === 'road') {
+    const pieces = plan.map((p) => p.piece);
+    const price = plan.length ? roadPrice(game, pieces) : 0;
+    const used = new Set(plan.map((p) => p.corner));
+    nexts = new Map([...nextPieces(game, plan.length ? [plan.at(-1)!.corner] : linkedCorners(game))].filter(([c, p]) => !used.has(c) && roadPrice(game, [...pieces, p]) <= game.coins));
+    overlay.dots = [...nexts.keys()].map((corner) => ({ corner, price: null as number | null }));
+    if (plan.length) overlay.dots.push({ corner: plan.at(-1)!.corner, price });
+    if (plan.length) hud.tool('road', explainRoad(game, pieces), { label: 'Build', price, ok: true });
+    else hud.tool('road', TOOL.road.rule, null, nexts.size ? '' : 'You need more coins.');
+  } else if (kind === 'scout') {
+    game.towns.forEach((t) => { if (t.joined) marks.set(t.at, 'open'); });
+    at ??= game.towns[0].at;
+    marks.set(at, 'chosen');
+    hud.tool('scout', `${TOOL.scout.rule} It starts in ${game.towns[game.tiles[at].town].name}. Tap another town to start there.`, { label: 'Hire', price: scoutCost(game), ok: scoutCost(game) <= game.coins });
+  } else if (kind) {
     const price = costOf(game, kind);
-    const spots = game.tiles.flatMap((_, i) => (canPlace(game, i, kind!) ? [i] : []));
+    const spots = game.tiles.flatMap((_, i) => (canPlace(game, i, kind as Kind) ? [i] : []));
     for (const i of spots) marks.set(i, 'open');
     if (at !== null && canPlace(game, at, kind)) {
       const v = preview(game, at, kind);
       stage.showGhost(kind, at);
+      ghost = true;
       marks.clear();
       for (const e of v.effects) {
         marks.set(e.at, e.coins < 0 || e.happy < 0 ? (e.coins > 0 || e.happy > 0 ? 'mixed' : 'bad') : 'good');
-        overlay.badges.push({ at: e.at, height: stage.heightAt(e.at) + 0.12, coins: e.coins || undefined, hearts: e.happy || undefined });
+        overlay.badges.push({ at: e.at, height: stage.heightAt(e.at) + 0.12, coins: e.coins || undefined, hearts: e.happy || undefined, people: e.residents || undefined });
       }
       marks.set(at, 'chosen');
       if (v.own || v.happy !== null) overlay.badges.push({ at, height: 1.02, coins: v.own || undefined, hearts: v.happy ?? undefined, total: true, strong: true });
@@ -120,10 +141,19 @@ function refresh(instantly = false) {
       }
       hud.building(kind, spots.length, price - game.coins);
     }
-  } else if (at !== null && !busy) {
-    showTile(at, marks);
-  } else hud.clear();
+  } else if (scout !== null) {
+    const u = game.scouts[scout];
+    const { cost } = walks(game, u.at);
+    if (u.steps > 0) cost.forEach((c, i) => { if (seen(i) && c < u.steps + 0.5) marks.set(i, 'open'); });
+    if (u.to !== null) marks.set(u.to, 'good');
+    marks.set(u.at, 'chosen');
+    hud.scout(u.steps, u.to !== null ? 'On its way to the green tile. It walks on every turn. Tap another tile to change course.' : u.steps > 0 ? 'Tap a tile to send it there, even into the clouds. Light tiles are close enough for this turn.' : 'It has no steps left this turn. Tap a tile, and it will set off next turn.',
+      u.to !== null ? () => send(scout!, u.at) : null);
+  } else if (at !== null) showTile(at, marks);
+  else hud.clear();
 
+  if (!ghost) stage.hideGhost();
+  stage.planRoad(plan.map((p) => p.piece));
   stage.mark(marks);
   hud.refresh(game, { kind, at, busy, instantly });
   plates();
@@ -134,51 +164,97 @@ function showTile(i: number, marks: Map<number, Mark>) {
   const t = game.tiles[i];
   const { coins } = game;
   // Anywhere in a village that is not yours, the village itself is what matters
-  const village = t.town >= 0 && !game.towns[t.town].joined ? t.town : null;
-  marks.set(village === null ? i : game.towns[village].at, 'chosen');
-  if (village !== null) {
-    const road = roadTo(game, village);
-    for (const j of road?.path ?? []) marks.set(j, coins >= road!.price ? 'good' : 'mixed');
-    const { at: center } = game.towns[village];
-    return hud.tile(describe(game, center), null, road ? null : canBridge() ? 'Explore more land or connect a closer village first.' : 'No road can reach it yet. Connect a closer village first, or learn Engineering to build bridges.',
-      road ? [{ label: coins >= road.price ? 'Build the road' : 'Not enough coins', main: true, price: road.price, ok: coins >= road.price, run: () => connect(village) }] : []);
+  if (t.town >= 0 && !game.towns[t.town].joined) {
+    const village = game.towns[t.town];
+    marks.set(village.at, 'chosen');
+    const near = game.scouts.map((u, n) => ({ n, cost: walks(game, u.at).cost[village.at] })).sort((a, b) => a.cost - b.cost)[0];
+    return hud.tile(describe(game, village.at), null, null, near ? [{ label: 'Send a scout', main: true, price: 0, ok: true, run: () => send(near.n, village.at) }] : []);
   }
+  marks.set(i, 'chosen');
   const actions = [];
   if (canFill(game, i)) actions.push({ label: t.ground === 'water' ? 'Fill in' : 'Level the ground', price: FILL_COST, ok: coins >= FILL_COST, run: () => work('fill', i) });
   if (canClear(game, i)) actions.push({ label: 'Tear down', price: CLEAR_COST, ok: coins >= CLEAR_COST, run: () => work('clear', i) });
-  hud.tile(describe(game, i), t.kind === 'hall' ? null : t.kind, t.town < 0 && !t.road ? 'You can only build inside your towns.' : null, actions);
+  hud.tile(describe(game, i), t.kind === 'hall' ? null : t.kind, t.town < 0 ? 'You can only build inside your towns.' : null, actions);
 }
-
-const canBridge = () => game.ideas.includes('engineering');
 
 function drop() {
   kind = null;
   at = null;
+  scout = null;
   refresh();
 }
 
 // --- Taking a turn ---------------------------------------------------------------------------------
 
-function pickKind(k: Kind) {
+function pickKind(k: Tool) {
   if (busy) return;
   tap();
-  // With a free tile already chosen, picking a building tries it right there
-  if (kind === k && at === null) kind = null;
+  scout = null;
+  if (isTool(k)) {
+    kind = kind === k ? null : k;
+    at = null;
+  } else if (kind === k && at === null) kind = null;
   else {
-    if (at !== null && !canPlace(game, at, k)) at = null;
+    // With a free tile already chosen, picking a building tries it right there
+    if (at !== null && (isTool(kind) || !canPlace(game, at, k))) at = null;
     kind = k;
   }
   refresh();
 }
 
+function tapAt(x: number, y: number) {
+  if (!playing || busy || panel) return;
+  if (kind === 'road') {
+    const c = stage.pickCorner(x, y, [...nexts.keys(), ...plan.map((p) => p.corner)]);
+    if (c !== null) return tapCorner(c);
+  }
+  tapTile(stage.pick(x, y));
+}
+
+function tapCorner(c: number) {
+  const end = plan.at(-1);
+  if (c === end?.corner) return build();
+  const back = plan.findIndex((p) => p.corner === c);
+  // An earlier corner of the plan shortens it again
+  if (back >= 0) plan = plan.slice(0, back + 1);
+  else if (nexts.has(c)) plan.push({ corner: c, piece: nexts.get(c)! });
+  else return;
+  tap();
+  refresh();
+}
+
 function tapTile(i: number | null) {
   if (!playing || busy || panel) return;
+  if (scout !== null) {
+    const n = scout;
+    // Tapping the scout again lets go of it, and shows the tile it stands on
+    if (i === null) return drop();
+    if (i !== game.scouts[n].at) return send(n, i);
+    scout = null;
+    at = i;
+    return refresh();
+  }
+  if (kind === 'scout' && i !== null && mine(game, i) && game.tiles[i].kind === 'hall') {
+    if (at === i) return build();
+    at = i;
+    tap();
+    return refresh();
+  }
+  if (isTool(kind)) { kind = null; at = null; }
+  const here = kind || i === null ? -1 : game.scouts.findIndex((u) => u.at === i);
+  if (here >= 0 && at !== i) {
+    tap();
+    scout = here;
+    at = null;
+    refresh();
+    return stage.ensure(i!, hud.cover());
+  }
   if (i === null || !seen(i)) {
-    if (kind || at !== null) drop();
-    return;
+    if (kind || at !== null) return drop();
+    return refresh();
   }
   if (kind && at === i) return build();
-  if (kind && !canPlace(game, i, kind)) kind = null;
+  if (kind && !canPlace(game, i, kind as Kind)) kind = null;
   else if (!kind && at === i) return drop();
   tap();
   at = i;
@@ -187,72 +263,130 @@ function tapTile(i: number | null) {
   if (at !== null) stage.ensure(at, hud.cover());
 }
 
-function found(ruins: number[]) {
-  for (const r of ruins) stage.later(0.45, () => {
+const distanceFrom = (a: number, b: number) => Math.hypot((a % game.size) - (b % game.size), Math.floor(a / game.size) - Math.floor(b / game.size));
+
+/** Shows everything an action caused, one thing after another. Returns how long that takes, in seconds. */
+function show(o: Outcome, from: number): number {
+  let time = 0;
+  for (const w of o.walked) {
+    const last = stage.walk(w.scout, w.path);
+    time = Math.max(time, last);
+    if (o.revealed.length) stage.terrain.part(w.path[0], o.revealed);
+  }
+  if (!o.walked.length && o.revealed.length) stage.terrain.part(from, o.revealed);
+  const start = time;
+  const waits = new Map(o.homes.map((h) => [h.at, start + 0.28 + distanceFrom(from, h.at) * 0.06]));
+  stage.sync(game, 'lively', waits);
+  for (const h of o.homes) {
+    overlay.float(h.at, `${h.residents > 0 ? '+' : '\u2212'}${Math.abs(h.residents)}`, h.residents > 0 ? '#9fe0ff' : '#ff9d96', waits.get(h.at)! + 0.1);
+    time = Math.max(time, waits.get(h.at)! + 0.3);
+  }
+  const color = MAYOR[game.mayor].color;
+  const party = (n: number, count: number) => stage.later(time + 0.1, () => {
+    stage.hop(game.towns[n].at, 2.2);
+    stage.confetti(game.towns[n].at, ['#ffffff', color, '#ffbf2b'], count);
+  });
+  for (const n of o.opened) { party(n, 22); hud.toast(`${game.towns[n].name} is yours. Build on its land, and connect it with a road.`, 3.2); }
+  for (const n of o.linked) if (n) { party(n, 14); overlay.float(game.towns[n].at, `+${earns(game, game.towns[n].at)} a turn`, '#ffd257', time + 0.1, 1.1); }
+  for (const n of o.grown) { party(n, 20); time += 0.35; }
+  for (const r of o.ruins) stage.later(start, () => {
     overlay.float(r, `+${RUIN_COINS}`, '#ffd257', 0, 0.4);
     stage.confetti(r, ['#ffbf2b', '#fff0c2']);
   });
-  if (ruins.length) hud.toast(`You found ${ruins.length * RUIN_COINS} coins in the ruins.`);
+  if (o.ruins.length) hud.toast(`You found ${o.ruins.length * RUIN_COINS} coins in the ruins.`);
+  if (o.met) time += 0.35;
+  return time;
 }
 
-/** Builds the road to a village, which makes it yours. */
-function connect(town: number) {
-  if (busy) return;
-  const done = act(game, { do: 'road', town });
-  if (!done) return;
-  tap();
-  const { at: center, name } = game.towns[town];
-  if (done.revealed.length) stage.terrain.part(center, done.revealed);
-  stage.sync(game);
-  stage.hop(center, 2);
-  stage.later(0.25, () => stage.confetti(center, ['#ffffff', MAYOR[game.mayor].color, '#ffbf2b'], 22));
-  hud.toast(`${name} joins you. You can build on its land now.`);
-  found(done.ruins);
-  at = null;
-  refresh();
+/** Shows what an action did, saves, and asks for the choices it brought up. */
+function after(o: Outcome, from: number) {
+  const time = show(o, from);
   store(save);
+  refresh();
+  if (!game.picks.length && !game.offer) return;
+  // Let the city finish its hop before a panel covers it
+  const round = game;
+  busy = true;
+  kind = null;
+  at = null;
+  scout = null;
+  refresh();
+  setTimeout(() => {
+    if (game !== round || !playing) return;
+    busy = false;
+    refresh();
+    decide();
+  }, time * 1000 + 250);
 }
 
 function build() {
-  if (kind === null || at === null || busy) return;
-  const v = preview(game, at, kind);
-  const price = costOf(game, kind);
-  if (!act(game, { do: 'place', at, kind })) return;
-  tap();
+  if (busy) return;
+  if (kind === 'road') {
+    const pieces = plan.map((p) => p.piece);
+    const done = act(game, { do: 'road', pieces });
+    if (!done) return;
+    tap();
+    stage.dust(pieces);
+    plan = [];
+    if (done.linked.length) kind = null;
+    return after(done, game.towns[done.linked[0] ?? 0].at);
+  }
+  if (kind === null || at === null) return;
   const here = at;
-  stage.sync(game);
+  if (kind === 'scout') {
+    const done = act(game, { do: 'hire', at: here });
+    if (!done) return;
+    tap();
+    kind = null;
+    at = null;
+    scout = game.scouts.length - 1;
+    return after(done, here);
+  }
+  const k: Kind = kind;
+  const v = preview(game, here, k);
+  const price = costOf(game, k);
+  const done = act(game, { do: 'place', at: here, kind: k });
+  if (!done) return;
+  tap();
   if (v.own) overlay.float(here, `+${v.own}`, '#ffd257', 0.4, 0.8);
   for (const e of v.effects) {
-    const good = e.coins > 0 || e.happy > 0;
-    stage.later(0.38, () => { if (good) stage.hop(e.at, 1.6); });
-    if (e.happy) overlay.float(e.at, `${e.happy > 0 ? '+' : '\u2212'}${Math.abs(e.happy)}`, '#ff8fa6', 0.42);
+    if (e.coins > 0 || e.happy > 0) stage.later(0.38, () => stage.hop(e.at, 1.6));
+    if (e.happy && !e.residents) overlay.float(e.at, `${e.happy > 0 ? '+' : '\u2212'}${Math.abs(e.happy)}`, '#ff8fa6', 0.42);
     if (e.coins) overlay.float(e.at, `${e.coins > 0 ? '+' : '\u2212'}${Math.abs(e.coins)}`, '#ffd257', 0.42);
   }
   at = null;
   // Keep the same building in hand while there are coins and room for another
-  if (INFO[kind].single || game.coins < price || !game.tiles.some((_, i) => canPlace(game, i, kind!))) kind = null;
-  refresh();
-  store(save);
+  if (INFO[k].single || game.coins < price || !game.tiles.some((_, i) => canPlace(game, i, k))) kind = null;
+  after(done, here);
+}
+
+function send(n: number, to: number) {
+  if (busy) return;
+  const done = act(game, { do: 'walk', scout: n, to });
+  if (!done) return;
+  tap();
+  const u = game.scouts[n];
+  scout = u.steps > 0 && u.to === null && done.walked.length ? n : null;
+  at = null;
+  after(done, u.at);
 }
 
 function work(what: 'fill' | 'clear', i: number) {
-  if (!act(game, { do: what, at: i })) return;
+  const done = act(game, { do: what, at: i });
+  if (!done) return;
   tap();
-  stage.sync(game);
-  if (what === 'clear') at = i;
-  refresh();
-  store(save);
+  at = i;
+  after(done, i);
 }
 
 function openIdeas() {
   if (busy) return;
-  kind = null;
-  at = null;
-  refresh();
-  let fresh: Idea | null = null;
-  const p = ideasPanel(game, picture, (idea: Idea) => {
-    if (fresh || !act(game, { do: 'learn', idea })) return false;
-    fresh = idea;
+  drop();
+  let fresh: Outcome | null = null;
+  let idea: Idea | null = null;
+  const p = ideasPanel(game, picture, (i: Idea) => {
+    if (fresh || !(fresh = act(game, { do: 'learn', idea: i }))) return false;
+    idea = i;
     tap();
     store(save);
     return true;
@@ -260,7 +394,10 @@ function openIdeas() {
     if (panel !== p) return;
     open(null);
     refresh();
-    if (fresh) learned(fresh);
+    if (fresh && idea) {
+      learned(idea);
+      after(fresh, game.towns[0].at);
+    }
   });
   dress(p, game.mayor);
   open(p);
@@ -268,11 +405,8 @@ function openIdeas() {
 
 function learned(idea: Idea) {
   const k = (Object.keys(INFO) as Kind[]).find((x) => INFO[x].idea === idea);
-  hud.toast(k ? `You can now build the ${INFO[k].name}.` : idea === 'engineering' ? 'Roads can now cross water and mountains.' : idea === 'masonry' ? `Townhouses with ${HOMES[2].needs} happiness can now grow into apartment blocks.` : `Apartment blocks with ${HOMES[3].needs} happiness can now grow into towers.`);
-  if (k) {
-    kind = k;
-    refresh();
-  }
+  hud.toast(k ? `You can now build the ${INFO[k].name}.` : idea === 'engineering' ? 'Roads can now cross open water and mountains.' : idea === 'masonry' ? 'Happy townhouses now become apartment blocks.' : 'Happy apartment blocks now become towers.');
+  if (k) kind = k;
 }
 
 const wait = (seconds: number) => new Promise<void>((done) => setTimeout(done, seconds * 1000));
@@ -283,69 +417,59 @@ async function endTurn() {
   busy = true;
   kind = null;
   at = null;
+  scout = null;
   const round = game;
-  const before = game.tiles.map((t) => (t.kind === 'home' ? t.level : 0));
   const income = game.tiles.map((_, i) => (mine(game, i) ? earns(game, i) : 0));
   // Work the whole turn out first and save it, so closing the app halfway loses nothing
-  const end = settle(game);
+  const end = finishTurn(game);
   store(save);
-  hud.refresh(game, { kind, at, busy });
-  hud.clear();
-  stage.mark(new Map());
   const hallAt = game.towns[0].at;
-  const far = (i: number) => distanceFrom(hallAt, i) * 0.05;
-  stage.sync(game, 'lively', new Map(end.homes.map((c) => [c.at, 0.05 + far(c.at)])));
-  income.forEach((n, i) => { if (n) overlay.float(i, `+${n}`, '#ffd257', far(i)); });
-  for (const c of end.homes) if (c.up) overlay.float(c.at, `+${residentsAt(game.tiles[c.at]) - HOMES[before[c.at] - 1].residents}`, '#9fe0ff', 0.15 + far(c.at));
-  plates();
-  await wait(0.7);
-  if (game !== round) return;
-  if (end.revealed.length) stage.terrain.part(game.towns[end.grown[0]].at, end.revealed);
-  stage.sync(game);
-  for (const n of end.grown) {
-    stage.hop(game.towns[n].at, 2.2);
-    stage.confetti(game.towns[n].at, ['#ffffff', MAYOR[game.mayor].color, '#ffbf2b'], 20);
-  }
-  found(end.ruins);
-  if (end.grown.length || end.target) await wait(0.55);
+  income.forEach((n, i) => { if (n) overlay.float(i, `+${n}`, '#ffd257', distanceFrom(hallAt, i) * 0.05); });
+  refresh();
+  const time = show(end, hallAt);
+  await wait(Math.max(0.75, time + 0.1));
   if (game !== round) return;
   busy = false;
   if (game.done) return finish();
-  stage.setTime(game.turn, TURNS);
+  stage.setTime(game.turn, DAY);
   refresh();
   decide();
 }
 
-const distanceFrom = (a: number, b: number) => Math.hypot((a % game.size) - (b % game.size), Math.floor(a / game.size) - Math.floor(b / game.size));
-
-/** Asks for every choice that is still open: rewards of towns first, then the next target. */
+/** Asks for every choice that is still open: rewards of towns first, then the next goal. */
 function decide() {
   if (!playing || busy) return;
-  const next = () => {
+  const next = (o: Outcome, from: number) => {
     tap();
-    store(save);
     open(null);
-    refresh();
-    decide();
+    after(o, from);
+    if (!busy) decide();
   };
   let p: HTMLElement;
   if (game.picks.length) {
-    const { town } = game.picks[0];
-    stage.look(game.towns[town].at);
-    p = perkPanel(game, (which) => { pickPerk(game, which); next(); });
-  } else if (game.offer) p = targetPanel(game, (which) => { pickTarget(game, which); next(); });
-  else {
-    if (game.gifts && IDEAS.some((i) => !game.ideas.includes(i))) hud.toast('Your next idea is free. Tap the light bulb to pick it.', 3.4);
-    else if (game.turn === TURNS) hud.toast('This is the last turn. Coins are worth nothing after it, so spend them.', 3.4);
+    const from = game.towns[game.picks[0].town].at;
+    stage.look(from);
+    p = perkPanel(game, (which) => next(pickPerk(game, which), from));
+  } else if (game.offer) {
+    const from = game.towns[0].at;
+    const all = starsOf(game);
+    if (all >= WIN && all - game.met.at(-1)!.stars < WIN) for (let n = 0; n < 4; n++) stage.later(n * 0.4, () => stage.confetti(from, ['#ffbf2b', '#ffffff', MAYOR[game.mayor].color], 26));
+    p = targetPanel(game, (which) => next(pickTarget(game, which), from));
+  } else {
+    if (game.gifts && !game.done) hud.toast('Your next idea is free. Tap the light bulb to pick it.', 3.4);
+    else if (game.clock === 1) hud.toast('This is your last turn, unless you meet the goal now.', 3.4);
     return;
   }
   dress(p, game.mayor);
   open(p);
 }
 
+/** After this many turns it is evening. */
+const DAY = 26;
+
 function finish() {
-  const { total } = score(game);
-  const won = !game.lost;
+  const total = starsOf(game);
+  const won = total >= WIN;
   const record = total > (save.best[game.level] ?? 0);
   if (record) save.best[game.level] = total;
   save.games++;
@@ -395,24 +519,23 @@ function teach() {
   const have = (k: Kind) => game.tiles.filter((t, i) => t.kind === k && mine(game, i)).length;
   const say = (text: string, nudge: Parameters<Hud['nudge']>[0]) => { hud.teach(text, skip); hud.nudge(nudge); };
   if (busy) return hud.nudge(null);
-  const step = (k: 'home' | 'park', first: string, second: string) => {
+  const step = (k: Tool, first: string, second: string) => {
     if (kind !== k) say(first, k);
-    else if (at === null) say(second, null);
-    else say('Tap Build to confirm, or tap another tile to compare.', 'build');
+    else if (k === 'road' ? !plan.length : at === null) say(second, null);
+    else say(k === 'road' ? 'Keep tapping dots until you reach the center of the town, then tap Build.' : 'Tap Build to confirm, or tap another spot to compare.', 'build');
   };
   const joined = game.towns.filter((t) => t.joined).length;
+  const linked = game.towns.filter((t) => t.linked).length;
   if (!have('home')) return step('home', 'Welcome, Mayor! Tap Home below to build your first home.', 'Tap a tile to try it out. The heart shows how happy a home would be there, so look for a high number.');
-  if (joined === 1 && game.turn <= 4) {
-    const near = game.towns.some((t, n) => n && seen(t.at) && (roadTo(game, n)?.price ?? Infinity) <= game.coins);
-    if (near) return say('Now tap a village with a price you can pay, and build a road to it. Its land becomes yours to build on.', null);
+  if (joined === 1 && game.scouts[0].to === null && game.scouts[0].steps > 0) {
+    return say(scout === null ? 'Now tap your scout, the little figure with the flag.' : game.towns.some((t) => !t.joined && seen(t.at)) ? 'Tap a village with a white border. It becomes yours when your scout gets there.' : 'Tap the clouds to see what is behind them.', null);
   }
-  if (game.turn === 1) return say(`Tap the arrow to end your turn. You collect coins, and happy homes grow. Your target is at the top: you have until the end of turn ${STAGE}.`, 'end');
-  if (game.turn >= 2 && game.turn <= STAGE && city(game).residents < game.target.amount && game.coins >= costOf(game, 'home') && have('home') < 3)
-    return step('home', `You need ${game.target.amount} residents by the end of turn ${STAGE}. Tap Home to build another one.`, 'Look for a high number, and keep homes close together so they can share parks and shops.');
-  if (!have('park') && game.coins >= costOf(game, 'park') && game.turn <= 4) return step('park', 'Happy homes grow bigger. Tap Park to build one near your home.', 'Pick one of the 8 tiles around your home. Corners count too.');
-  if (game.turn <= 4 && game.ideas.length === 1) return say('Tap the light bulb to see ideas. They unlock new buildings, so pick one that suits the land you have.', 'ideas');
-  if (game.turn <= 5) return say('The blue bar under a town fills with residents. When it is full, the town pays more and you pick a reward.', null);
-  if (game.turn <= 7) return say('Buildings that work together earn the most. Tap a building below to see what it wants around it.', null);
+  if (game.turn <= 2 && !game.met.length && game.coins < costOf(game, 'home')) return say('Tap the arrow to end your turn and collect coins. The clock at the top shows how many turns you have left.', 'end');
+  if (!game.met.length) return step('home', `Your goal is at the top: ${game.target.amount} residents. Build homes with high hearts to get there. They grow at once when they are happy.`, 'Look for a high number, and keep homes close together so they can share parks and shops.');
+  if (joined > 1 && linked === 1 && game.turn <= 9) return step('road', `${game.towns.find((t) => t.joined && !t.linked)!.name} pays nothing until a road connects it to your capital. Tap Road.`, 'Tap the dots one by one to lay the road out towards that town.');
+  if (!have('park') && game.coins >= costOf(game, 'park') && game.turn <= 6) return step('park', 'Happy homes grow bigger. Tap Park to build one near your homes.', 'Pick one of the 8 tiles around a home. Corners count too.');
+  if (game.turn <= 7 && game.ideas.length === 1) return say('Tap the light bulb to see ideas. They unlock new buildings, so pick one that suits the land you have.', 'ideas');
+  if (game.turn <= 7) return say('The blue bar under a town fills with residents. When it is full, the town levels up and you pick a reward.', null);
   save.taught = true;
   store(save);
   hud.teach(null);
@@ -427,12 +550,14 @@ function play(s: State) {
   busy = false;
   kind = null;
   at = null;
+  scout = null;
+  hud.closeGoal();
   save.game = s;
   open(null);
   root.querySelector('.back')?.remove();
   overlay.clear();
   stage.load(s);
-  stage.setTime(s.turn, TURNS, true);
+  stage.setTime(s.turn, DAY, true);
   hud.show(true);
   refresh(true);
   layout();
@@ -459,7 +584,7 @@ function title() {
   overlay.clear();
   overlay.plates = [];
   stage.load(game);
-  stage.setTime(Math.round(TURNS * 0.55), TURNS, true);
+  stage.setTime(14, DAY, true);
   stage.setInsets(root.clientHeight * 0.13, root.clientHeight * 0.52);
   stage.look(game.towns[0].at, root.clientWidth / 6.6, true);
   open(startPanel(save, picture, { start: begin, resume: () => save.game && play(save.game) }));
@@ -519,7 +644,7 @@ mapCanvas.addEventListener('pointermove', (e) => {
 });
 const lift = (e: PointerEvent) => {
   if (!fingers.delete(e.pointerId) || fingers.size) return;
-  if (moved < 9 && e.type === 'pointerup') tapTile(stage.pick(e.clientX, e.clientY));
+  if (moved < 9 && e.type === 'pointerup') tapAt(e.clientX, e.clientY);
   else if (moved < 1e4 && e.timeStamp - lastMove < 60 && moved !== 99) stage.fling(speed.x, speed.y);
 };
 mapCanvas.addEventListener('pointerup', lift);
@@ -562,6 +687,6 @@ void Promise.race([ready, wait(1.2)]).finally(() => {
 });
 
 // Lets automated checks read the game without guessing from pixels
-Object.assign(window, { cornerstone: { state: () => game, stage, tapTile, city: () => city(game), play, endTurn, connect } });
+Object.assign(window, { cornerstone: { state: () => game, stage, tapTile, city: () => city(game), play, endTurn, tapCorner, dots: () => overlay.dots, scoutAt: (n: number) => stage.scoutAt(n) } });
 
 if ('serviceWorker' in navigator && import.meta.env.PROD) addEventListener('load', () => void navigator.serviceWorker.register('./sw.js').catch(() => undefined));
